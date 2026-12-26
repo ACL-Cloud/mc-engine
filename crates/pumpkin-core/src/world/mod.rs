@@ -581,6 +581,19 @@ impl World {
         chunk_loading.send_change();
         drop(chunk_loading);
 
+        let worldborder = match pumpkin_world::world_info::data_files::read_saved_data(
+            &level.level_folder.dim_folder,
+            border::SAVE_FILE,
+        ) {
+            Ok(data) => data
+                .as_ref()
+                .map_or_else(Worldborder::default, Worldborder::from_save_data),
+            Err(error) => {
+                warn!("Failed to load the world border: {error}");
+                Worldborder::default()
+            }
+        };
+
         Self {
             uuid: Uuid::new_v4(),
             level,
@@ -593,14 +606,7 @@ impl World {
             island_schedule: std::sync::Mutex::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
-            worldborder: std::sync::Mutex::new(Worldborder::new(
-                0.0,
-                0.0,
-                5.999_996_8E7,
-                0,
-                5,
-                300,
-            )),
+            worldborder: std::sync::Mutex::new(worldborder),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(weather),
@@ -2256,6 +2262,10 @@ impl World {
     }
 
     pub fn tick_environment(self: &Arc<Self>) {
+        self.worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick();
         let time_of_day = {
             let mut level_time = self
                 .level_time
@@ -7069,8 +7079,19 @@ impl World {
                 .to_save_data()
         };
         let snapshot = self.snapshot_dragon_fight(save_all_entities).await;
+        let border = self
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_save_data();
         let folder = self.level.level_folder.dim_folder.clone();
         tokio::task::spawn_blocking(move || {
+            pumpkin_world::world_info::data_files::write_saved_data(
+                &folder,
+                border::SAVE_FILE,
+                border,
+            )
+            .map_err(|err| format!("Failed to save the world border: {err}"))?;
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
                 .map_err(|err| format!("Failed to save raids: {err}"));
             if let Some(data) = snapshot? {

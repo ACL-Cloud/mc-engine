@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -6,11 +7,16 @@ use std::{
 
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry, GameRuleValue};
 use pumpkin_nbt::{
-    Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava,
+    Nbt,
+    compound::NbtCompound,
+    deserializer::NbtReadHelperJava,
     nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag_to_bytes},
     tag::NbtTag,
 };
-use pumpkin_util::{fs::write_atomic, math::vector2::Vector2};
+use pumpkin_util::{
+    fs::{create_dir_all_synced, write_atomic},
+    math::vector2::Vector2,
+};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -1308,6 +1314,75 @@ pub fn write_raids(dimension_folder: &Path, data: &RaidsData) -> Result<(), Worl
     write_saved_data(dimension_folder, RAIDS_FILE, inner)
 }
 
+const COMMAND_STORAGE_FILE: &str = "command_storage.dat";
+
+/// Reads the `/data` storages of every namespace, by their full id.
+///
+/// # Errors
+/// Returns an error if a storage file cannot be read.
+pub fn read_command_storage(
+    level_folder: &Path,
+) -> Result<HashMap<String, NbtCompound>, WorldInfoError> {
+    let mut storages = HashMap::new();
+    let namespaces = match std::fs::read_dir(level_folder.join("data")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(storages),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in namespaces {
+        let entry = entry?;
+        let path = entry.path().join(COMMAND_STORAGE_FILE);
+        if !path.is_file() {
+            continue;
+        }
+        let root = read_saved_data_root(File::open(path)?)?;
+        let namespace = entry.file_name();
+        let contents = root
+            .get_compound("data")
+            .and_then(|data| data.get_compound("contents"));
+        for (path, tag) in contents.iter().flat_map(|contents| &contents.child_tags) {
+            if let Some(value) = tag.extract_compound() {
+                let id = format!("{}:{path}", namespace.to_string_lossy());
+                storages.insert(id, value.clone());
+            }
+        }
+    }
+    Ok(storages)
+}
+
+/// Writes one storage file per namespace.
+///
+/// # Errors
+/// Returns an error if a storage file cannot be written.
+pub fn write_command_storage(
+    level_folder: &Path,
+    storages: &HashMap<String, NbtCompound>,
+) -> Result<(), WorldInfoError> {
+    let mut namespaces: HashMap<&str, NbtCompound> = HashMap::new();
+    for (id, value) in storages {
+        let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+        // The namespace is a folder name.
+        if namespace.contains(['/', '\\']) || matches!(namespace, "" | "." | "..") {
+            continue;
+        }
+        namespaces
+            .entry(namespace)
+            .or_default()
+            .put_compound(path, value.clone());
+    }
+    for (namespace, contents) in namespaces {
+        let directory = level_folder.join("data").join(namespace);
+        create_dir_all_synced(&directory)?;
+        let mut data = NbtCompound::new();
+        data.put_compound("contents", contents);
+        let mut root = NbtCompound::new();
+        root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+        root.put_compound("data", data);
+        write_compound(&directory.join(COMMAND_STORAGE_FILE), root)?;
+    }
+    Ok(())
+}
+
 pub fn write_saved_data(
     dimension_folder: &Path,
     name: &str,
@@ -1332,6 +1407,22 @@ fn write_compound(path: &Path, root: NbtCompound) -> Result<(), WorldInfoError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_storage_keeps_one_file_per_namespace() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let mut value = NbtCompound::new();
+        value.put_int("k", 7);
+        let storages: HashMap<_, _> = ["my:st", "my:dir/st", "other:st"]
+            .map(|id| (id.to_owned(), value.clone()))
+            .into();
+
+        assert!(read_command_storage(folder.path())?.is_empty());
+        write_command_storage(folder.path(), &storages)?;
+        assert!(folder.path().join("data/my/command_storage.dat").is_file());
+        assert_eq!(read_command_storage(folder.path())?, storages);
+        Ok(())
+    }
 
     #[test]
     fn raids_dat_round_trip() -> Result<(), Box<dyn std::error::Error>> {

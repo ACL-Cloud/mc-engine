@@ -3542,6 +3542,8 @@ impl LivingEntity {
             if show_death_messages && let Some(server) = world.server.upgrade() {
                 use crate::world::scoreboard::NameTagVisibility;
 
+                tracing::info!("{}", final_death_message.clone().to_pretty_console());
+
                 let team = dyn_self.get_shared_team();
                 for recipient in server.get_all_players() {
                     let visible =
@@ -5365,6 +5367,19 @@ impl EntityBase for LivingEntity {
                     .is_some_and(super::player::Player::is_sleeping)
             {
                 caller.damage(caller, 1.0, DamageType::IN_WALL);
+            } else if caller.get_player().is_some() {
+                let pos = self.entity.pos.load();
+                let border_damage = self
+                    .entity
+                    .world
+                    .load()
+                    .worldborder
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .damage_at(pos.x, pos.z);
+                if let Some(amount) = border_damage {
+                    caller.damage(caller, amount, DamageType::OUTSIDE_BORDER);
+                }
             }
 
             // Players push from `World::tick` once all players ticked

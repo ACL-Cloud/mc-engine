@@ -16,7 +16,7 @@ use crate::plugin::player::player_login::PlayerLoginEvent;
 use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
-use crate::world::custom_bossbar::CustomBossbars;
+use crate::world::custom_bossbar::{self, CustomBossbars};
 use crate::world::scoreboard::{Scoreboard, TrackedCriteria};
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
@@ -32,7 +32,7 @@ use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
-use pumpkin_world::world_info::data_files::read_world_gen_settings;
+use pumpkin_world::world_info::data_files::{self, read_world_gen_settings};
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
@@ -415,6 +415,21 @@ impl Server {
         let mut scoreboard =
             Scoreboard::load_or_set_aside(&world_path).track_displayed_objectives();
         let tracked_criteria = scoreboard.track_criteria();
+        let bossbars = data_files::read_saved_data(&world_path, custom_bossbar::SAVE_FILE)
+            .map(|data| {
+                data.as_ref()
+                    .map(CustomBossbars::from_save_data)
+                    .unwrap_or_default()
+            })
+            .unwrap_or_else(|error| {
+                error!("Failed to load the bossbars: {error}");
+                CustomBossbars::new()
+            });
+        let command_storage =
+            data_files::read_command_storage(&world_path).unwrap_or_else(|error| {
+                error!("Failed to load the command storage: {error}");
+                std::collections::HashMap::new()
+            });
 
         let server = Self {
             basic_config,
@@ -442,7 +457,7 @@ impl Server {
             bedrock_oidc_keys: Arc::new(OnceCell::new()),
             listing,
             branding: CachedBranding::new(),
-            bossbars: std::sync::Mutex::new(CustomBossbars::new()),
+            bossbars: std::sync::Mutex::new(bossbars),
             scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
             tracked_criteria,
             players: ArcSwap::default(),
@@ -1143,6 +1158,29 @@ impl Server {
         });
     }
 
+    /// Saves the bossbars and the `/data` storages.
+    async fn save_command_data(&self) -> Result<(), String> {
+        let folder = self.basic_config.get_world_path();
+        let bossbars = self
+            .bossbars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_save_data();
+        let storages = self
+            .command_storage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        tokio::task::spawn_blocking(move || {
+            data_files::write_saved_data(&folder, custom_bossbar::SAVE_FILE, bossbars)
+                .map_err(|err| format!("Failed to save the bossbars: {err}"))?;
+            data_files::write_command_storage(&folder, &storages)
+                .map_err(|err| format!("Failed to save the command storage: {err}"))
+        })
+        .await
+        .map_err(|err| format!("Command data save task failed: {err}"))?
+    }
+
     /// Saves everything and returns once it is on disk.
     pub async fn save_all(&self) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
@@ -1151,6 +1189,11 @@ impl Server {
         if let Err(err) = self.save_all_world_info() {
             error!("Failed to save world info: {err}");
             result = result.and(Err(format!("Failed to save world info: {err}")));
+        }
+
+        if let Err(err) = self.save_command_data().await {
+            error!("{err}");
+            result = result.and(Err(err));
         }
 
         let map_manager = self.map_manager.clone();
@@ -1605,6 +1648,9 @@ impl Server {
         }
         if let Err(err) = self.save_all_world_info() {
             error!("Failed to save level.dat: {err}");
+        }
+        if let Err(err) = self.save_command_data().await {
+            error!("{err}");
         }
         info!("Completed worlds");
     }
