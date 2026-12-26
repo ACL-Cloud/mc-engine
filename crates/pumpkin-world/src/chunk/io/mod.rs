@@ -75,7 +75,9 @@ where
     fn flush_due(&self) -> impl Future<Output = ()> + Send + '_;
 
     /// Writes every staged chunk, syncs the files and closes successfully flushed regions with no pending I/O.
-    fn flush_all(&self) -> impl Future<Output = ()> + Send + '_;
+    ///
+    /// Fails when a chunk or region could not be written; they stay queued for the next save.
+    fn flush_all(&self) -> impl Future<Output = Result<(), ChunkWritingError>> + Send + '_;
 
     /// Checks whether a chunk exists on disk or in pending saves without loading or decoding it.
     fn is_chunk_generated<'a>(
@@ -200,26 +202,4 @@ pub(crate) fn write_all_at(file: &File, buf: &[u8], offset: u64) -> std::io::Res
         }
         Ok(())
     }
-}
-
-/// Writes `bytes` next to `path` and renames it over `path`, so a crash leaves either the old or
-/// the new file.
-pub(crate) fn write_file_atomically(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temp_path = path.with_extension("tmp");
-    let mut file = File::create(&temp_path)?;
-    std::io::Write::write_all(&mut file, bytes)?;
-    if sync {
-        file.sync_data()?;
-    }
-    drop(file);
-    std::fs::rename(temp_path, path)
-}
-
-/// Syncs a file that an earlier `write_file_atomically` wrote without syncing.
-pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
-    // Windows needs write access to flush a file's buffers.
-    File::options().write(true).open(path)?.sync_data()
 }

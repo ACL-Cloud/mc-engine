@@ -10,10 +10,11 @@ use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{
     Nbt, NbtCompound,
     deserializer::{NbtReadHelperJava, NbtStreamReader},
-    nbt_compress::{MAX_COMPOUND_BYTES, read_gzip_compound_tag, write_gzip_compound_tag},
+    nbt_compress::{MAX_COMPOUND_BYTES, read_gzip_compound_tag, write_gzip_compound_tag_to_bytes},
     tag::NbtTag,
 };
 use pumpkin_protocol::{NumberFormat, java::client::play::RenderType};
+use pumpkin_util::fs::write_atomic;
 use pumpkin_util::text::{TextComponent, color::NamedColor, style::Style};
 use pumpkin_world::world_info::{
     MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, data_files::minecraft_data_dir,
@@ -99,12 +100,7 @@ impl Scoreboard {
         root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
         root.put_compound("data", data);
 
-        fs::create_dir_all(directory)?;
-        let temporary = path.with_extension("dat.tmp");
-        let mut file = File::create(&temporary)?;
-        write_gzip_compound_tag(root, &mut file).map_err(io::Error::other)?;
-        file.sync_all()?;
-        drop(file);
+        let bytes = write_gzip_compound_tag_to_bytes(root).map_err(io::Error::other)?;
         if self.preserve_original.load(Ordering::Relaxed) && path.try_exists()? {
             let backup = path.with_extension(format!("dat_original_{}", uuid::Uuid::new_v4()));
             let mut original = File::open(&path)?;
@@ -117,7 +113,7 @@ impl Scoreboard {
                 backup.display()
             );
         }
-        fs::rename(temporary, path)
+        write_atomic(&path, &bytes)
     }
 
     fn unpack(data: &NbtCompound) -> Self {
@@ -440,6 +436,7 @@ impl Team {
 mod tests {
     use super::*;
     use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
+    use pumpkin_nbt::nbt_compress::write_gzip_compound_tag;
 
     #[test]
     fn vanilla_scoreboard_survives_a_score_change_and_restart()

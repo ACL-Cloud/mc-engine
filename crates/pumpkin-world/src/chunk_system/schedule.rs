@@ -21,7 +21,7 @@ use std::mem::swap;
 use std::sync::Arc;
 use std::sync::atomic::{
     AtomicUsize,
-    Ordering::{AcqRel, Relaxed},
+    Ordering::{AcqRel, Relaxed, SeqCst},
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1586,7 +1586,8 @@ impl GenerationSchedule {
                     });
                 }
             }
-            let save_requested = level.should_save.swap(false, Relaxed);
+            let save_requested = level.should_save.swap(false, SeqCst);
+            let save_request = level.save_request();
             let shutting_down = level.shut_down_chunk_system.load(Relaxed);
             if (save_requested || shutting_down)
                 && let Some(hook) = level.chunk_save_hook()
@@ -1595,12 +1596,14 @@ impl GenerationSchedule {
             }
             if save_requested {
                 self.save_all_chunk(false, level);
+                level.save_queued(save_request);
             }
             if shutting_down {
                 info!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);
                 self.save_all_chunk(true, level);
+                level.save_queued(u64::MAX);
                 break;
             }
 

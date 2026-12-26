@@ -5,7 +5,10 @@ use std::{
 };
 
 use bytes::{Buf, BufMut, Bytes};
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::{
+    fs::{create_dir_all_synced, sync_dir},
+    math::vector2::Vector2,
+};
 use rustc_hash::FxHashMap;
 use tracing::warn;
 use xxhash_rust::xxh64::xxh64;
@@ -47,8 +50,9 @@ const fn sector_count(byte_len: u32) -> u32 {
 /// A `.pump` region file.
 ///
 /// Only the 8 KiB offset/length table and sector bitmap live in memory. Staged chunks are
-/// zstd-compressed in parallel on Rayon and written into free 256-byte sectors before the header
-/// is updated at offset 0, so a crash at any point leaves every chunk readable in either its old
+/// zstd-compressed in parallel on Rayon, written into free 256-byte sectors and synced before the
+/// header is updated at offset 0. Replaced sectors stay reserved until a sync has put that header
+/// on disk, so a crash or a power cut at any point leaves every chunk readable in either its old
 /// or its new version.
 pub struct PumpFile {
     path: PathBuf,
@@ -58,6 +62,9 @@ pub struct PumpFile {
     offsets: Box<[u32]>,
     lengths: Box<[u32]>,
     used_sectors: SectorBitmap,
+    /// `(offset, count)` of sectors the header no longer names, still in `used_sectors` because
+    /// the header on disk may name them until the next sync.
+    replaced: Vec<(u32, u32)>,
     staged: FxHashMap<usize, Bytes>,
     unsynced: bool,
 }
@@ -74,7 +81,7 @@ impl PumpFile {
                 && let Some(file) = &self.file
             {
                 sync_file(file)?;
-                self.unsynced = false;
+                self.header_synced();
             }
             return Ok(());
         }
@@ -135,6 +142,10 @@ impl PumpFile {
             write_all_at(file, &run, run_start)?;
         }
 
+        // The new header may only reach the disk after the chunks it points to. This also puts
+        // the previous header there, so nothing refers to the sectors freed before it.
+        sync_file(self.file()?)?;
+
         let old_offsets = std::mem::replace(&mut self.offsets, offsets);
         let old_lengths = std::mem::replace(&mut self.lengths, lengths);
         let header = self.header_bytes();
@@ -144,7 +155,7 @@ impl PumpFile {
             self.lengths = old_lengths;
             return Err(err);
         }
-        for (offset, count) in freed {
+        for (offset, count) in std::mem::replace(&mut self.replaced, freed) {
             used_sectors.set(offset, count, false);
         }
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
@@ -152,11 +163,20 @@ impl PumpFile {
         self.unsynced = true;
         if sync && let Some(file) = &self.file {
             sync_file(file)?;
-            self.unsynced = false;
+            self.header_synced();
         }
         self.truncate_unused_tail();
         self.staged.clear();
         Ok(())
+    }
+
+    /// Gives up the sectors only an older header still referred to.
+    fn header_synced(&mut self) {
+        self.unsynced = false;
+        for (offset, count) in self.replaced.drain(..) {
+            self.used_sectors.set(offset, count, false);
+        }
+        self.truncate_unused_tail();
     }
 
     fn truncate_unused_tail(&mut self) {
@@ -188,15 +208,15 @@ impl PumpFile {
 
     fn file(&mut self) -> std::io::Result<&File> {
         if self.file.is_none() {
-            if let Some(parent) = self.path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+            create_dir_all_synced(parent)?;
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
                 .open(&self.path)?;
+            sync_dir(parent)?;
             self.file_len = file.metadata()?.len();
             self.file = Some(file);
         }
@@ -228,6 +248,7 @@ impl RegionFile for PumpFile {
             offsets: vec![0; CHUNK_COUNT].into_boxed_slice(),
             lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
             used_sectors: SectorBitmap::default(),
+            replaced: Vec::new(),
             staged: FxHashMap::default(),
             unsynced: false,
         };
@@ -302,8 +323,7 @@ impl RegionFile for PumpFile {
                 self.lengths[index] = len;
                 return Err(err);
             }
-            self.used_sectors.set(offset, sector_count(len), false);
-            self.truncate_unused_tail();
+            self.replaced.push((offset, sector_count(len)));
             self.unsynced = true;
         } else {
             self.used_sectors.set(offset, sector_count(len), false);
@@ -559,8 +579,66 @@ mod tests {
         }
         let live: u64 = expected.iter().flatten().map(|nbt| nbt.len() as u64).sum();
         assert!(
-            file_len < live * 3,
+            file_len < live * 4,
             "file {file_len} bytes for {live} live bytes"
         );
+    }
+
+    /// A power cut keeps what was synced and any part of what was not. Whatever part that is,
+    /// a chunk must read as its old or its new version.
+    #[test]
+    fn a_power_cut_between_syncs_loses_no_chunk() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let cut = dir.path().join("cut.pump");
+        let mut region = PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+        let mut on_disk = Vec::new();
+        for version in 1..=8u64 {
+            region.stage_chunk(0, PumpFile::encode_chunk(noise(version, 100), &()).unwrap());
+            region.stage_chunk(
+                version as usize,
+                PumpFile::encode_chunk(noise(100 + version, 100), &()).unwrap(),
+            );
+            // The disk before each sync, and what the file cache holds on top of it.
+            let mut synced = Vec::new();
+            {
+                let states = std::cell::RefCell::new(&mut synced);
+                region
+                    .flush_with_sync(version % 3 == 0, |file| {
+                        states.borrow_mut().push(std::fs::read(&path).unwrap());
+                        file.sync_data()
+                    })
+                    .unwrap();
+            }
+            let syncs = synced.len();
+            synced.push(std::fs::read(&path).unwrap());
+            for (step, after) in synced.into_iter().enumerate() {
+                // Only a header that reached the disk makes a chunk durable.
+                let durable = on_disk
+                    .get(..HEADER_BYTES)
+                    .is_some_and(|header| header.iter().any(|byte| *byte != 0));
+                // The header arrives without the data, or the data without the header.
+                for header_first in [true, false] {
+                    let mut state = on_disk.clone();
+                    state.resize(after.len().max(on_disk.len()), 0);
+                    if header_first {
+                        let header = HEADER_BYTES.min(after.len());
+                        state[..header].copy_from_slice(&after[..header]);
+                    } else if after.len() > HEADER_BYTES {
+                        state[HEADER_BYTES..after.len()].copy_from_slice(&after[HEADER_BYTES..]);
+                    }
+                    if durable {
+                        std::fs::write(&cut, &state).unwrap();
+                        let reopened = PumpFile::open(&cut, Vector2::new(0, 0)).unwrap();
+                        let raw = reopened.read_chunk(0).unwrap().unwrap();
+                        let nbt = PumpFile::decode_chunk(raw).unwrap();
+                        assert!((1..=version).any(|old| nbt == noise(old, 100)));
+                    }
+                }
+                if step < syncs {
+                    on_disk = after;
+                }
+            }
+        }
     }
 }
