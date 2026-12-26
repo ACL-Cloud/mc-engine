@@ -28,6 +28,12 @@ use pumpkin_core::{
 };
 
 use pumpkin::{StartupCommand, parse_startup_command};
+
+// The system allocator keeps the memory of unloaded chunks: 515 MB five minutes after 20 players
+// left, against 150 MB here.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 use pumpkin_util::text::{
     TextComponent,
     color::{Color, NamedColor},
