@@ -178,6 +178,8 @@ pub struct Server {
     /// Command storage for `/data` command
     pub command_storage:
         std::sync::Mutex<std::collections::HashMap<String, pumpkin_nbt::compound::NbtCompound>>,
+    /// The `/tpa` requests waiting for an answer
+    pub teleport_requests: std::sync::Mutex<Vec<crate::command::commands::TeleportRequest>>,
     /// Global server stopwatches
     pub stopwatches: std::sync::Mutex<crate::world::stopwatches::Stopwatches>,
     /// Global server random sequences
@@ -467,7 +469,8 @@ impl Server {
             )),
             defaultgamemode,
             player_data_storage,
-            command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
+            command_storage: std::sync::Mutex::new(command_storage),
+            teleport_requests: std::sync::Mutex::default(),
             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
             random_sequences: std::sync::Mutex::new(
                 crate::world::random_sequences::RandomSequences::new(),
