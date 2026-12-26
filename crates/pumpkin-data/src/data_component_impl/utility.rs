@@ -921,6 +921,15 @@ pub struct FireworkExplosionImpl {
     pub has_trail: bool,
     pub has_twinkle: bool,
 }
+/// Vanilla saves colors as a list of ints. Commands and older worlds may hold an int array.
+fn read_colors(compound: &NbtCompound, name: &str) -> Vec<i32> {
+    match compound.get(name) {
+        Some(NbtTag::IntArray(colors)) => colors.clone(),
+        Some(NbtTag::List(colors)) => colors.iter().filter_map(NbtTag::extract_int).collect(),
+        _ => Vec::new(),
+    }
+}
+
 impl FireworkExplosionImpl {
     pub fn new(
         shape: FireworkExplosionShape,
@@ -940,14 +949,8 @@ impl FireworkExplosionImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let compound = tag.extract_compound()?;
         let shape = FireworkExplosionShape::from_name(compound.get_string("shape")?)?;
-        let colors = compound
-            .get_int_array("colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
-        let fade_colors = compound
-            .get_int_array("fade_colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
+        let colors = read_colors(compound, "colors");
+        let fade_colors = read_colors(compound, "fade_colors");
         let has_trail = compound.get_bool("has_trail").unwrap_or(false);
         let has_twinkle = compound.get_bool("has_twinkle").unwrap_or(false);
         Some(Self {
@@ -963,8 +966,9 @@ impl DataComponentImpl for FireworkExplosionImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
         compound.put_string("shape", self.shape.to_name().to_string());
-        compound.put("colors", NbtTag::IntArray(self.colors.clone()));
-        compound.put("fade_colors", NbtTag::IntArray(self.fade_colors.clone()));
+        let list = |colors: &[i32]| colors.iter().copied().map(NbtTag::Int).collect();
+        compound.put_list("colors", list(&self.colors));
+        compound.put_list("fade_colors", list(&self.fade_colors));
         compound.put_bool("has_trail", self.has_trail);
         compound.put_bool("has_twinkle", self.has_twinkle);
         NbtTag::Compound(compound)

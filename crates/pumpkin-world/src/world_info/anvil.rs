@@ -18,11 +18,11 @@ use crate::world_info::{
     DataPacks, MAXIMUM_SUPPORTED_LEVEL_VERSION, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
     MINIMUM_SUPPORTED_LEVEL_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldVersion,
     data_files::{
-        find_overworld_data_file, minecraft_data_dir, read_game_rules, read_wandering_trader,
-        read_weather, read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
-        write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
-        write_stopwatches_stub, write_wandering_trader, write_weather, write_world_clocks,
-        write_world_gen_settings,
+        WeatherData, find_overworld_data_file, minecraft_data_dir, read_game_rules,
+        read_wandering_trader, read_weather, read_world_clocks, read_world_gen_settings,
+        write_custom_boss_events_stub, write_game_rules, write_random_sequences_stub,
+        write_scheduled_events_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
+        write_world_clocks, write_world_gen_settings,
     },
     default_data_packs,
 };
@@ -303,9 +303,20 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     {
         level_data.day_time = day_time;
     }
-    if let Some(clear_weather_time) = data.get_int("clearWeatherTime") {
-        level_data.clear_weather_time = clear_weather_time;
+    for (name, value) in [
+        (
+            "clearWeatherTime",
+            &mut level_data.weather.clear_weather_time,
+        ),
+        ("rainTime", &mut level_data.weather.rain_time),
+        ("thunderTime", &mut level_data.weather.thunder_time),
+    ] {
+        if let Some(stored) = data.get_int(name) {
+            *value = stored;
+        }
     }
+    level_data.weather.raining = data.get_bool("raining").unwrap_or(false);
+    level_data.weather.thundering = data.get_bool("thundering").unwrap_or(false);
     if let Some(spawn_delay) = data.get_int("WanderingTraderSpawnDelay") {
         level_data.wandering_trader_spawn_delay = spawn_delay;
     }
@@ -471,8 +482,7 @@ impl WorldInfoReader for AnvilLevelInfo {
 
         // weather.dat
         if find_overworld_data_file(level_folder, "weather.dat").is_some() {
-            let weather = read_weather(level_folder);
-            level_data.clear_weather_time = weather.clear_weather_time;
+            level_data.weather = read_weather(level_folder);
         }
 
         if find_overworld_data_file(level_folder, "wandering_trader.dat").is_some() {
@@ -616,9 +626,10 @@ impl WorldInfoWriter for AnvilLevelInfo {
         }
 
         // weather.dat
-        let mut weather = read_weather(level_folder);
-        weather.clear_weather_time = info.clear_weather_time;
-        weather.data_version = data_version;
+        let weather = WeatherData {
+            data_version,
+            ..info.weather.clone()
+        };
         if let Err(e) = write_weather(level_folder, &weather) {
             error!("Failed to write weather.dat: {e}");
         }
@@ -796,7 +807,7 @@ mod test {
         let loaded = AnvilLevelInfo.read_world_info(directory.path())?;
         assert!(loaded.game_rules.keep_inventory);
         assert_eq!(loaded.game_rules.random_tick_speed, 19);
-        assert_eq!(loaded.clear_weather_time, 4321);
+        assert_eq!(loaded.weather.clear_weather_time, 4321);
         let weather = data_files::read_weather(directory.path());
         assert_eq!((weather.rain_time, weather.thunder_time), (5001, 6001));
         assert!(weather.raining && weather.thundering);
@@ -806,7 +817,7 @@ mod test {
         AnvilLevelInfo.write_world_info(&loaded, directory.path())?;
         let reloaded = AnvilLevelInfo.read_world_info(directory.path())?;
         assert_eq!(reloaded.game_rules, loaded.game_rules);
-        assert_eq!(reloaded.clear_weather_time, 4321);
+        assert_eq!(reloaded.weather.clear_weather_time, 4321);
         assert_eq!(data_files::read_weather(directory.path()), weather);
         assert_eq!(data_files::read_wandering_trader(directory.path()), trader);
         for (path, original) in originals {
@@ -847,7 +858,7 @@ mod test {
         for _ in 0..2 {
             let loaded = AnvilLevelInfo.read_world_info(directory.path())?;
             assert_eq!(loaded.game_rules, rules);
-            assert_eq!(loaded.clear_weather_time, 27);
+            assert_eq!(loaded.weather.clear_weather_time, 27);
             let actual_weather = data_files::read_weather(directory.path());
             assert_eq!(actual_weather.rain_time, 28);
             assert!(!actual_weather.raining && !actual_weather.thundering);
@@ -1084,10 +1095,7 @@ mod test {
         let game_rules_path = minecraft_data_dir(temp_dir.path()).join("game_rules.dat");
         let game_rules = read_gzip_compound_tag(File::open(game_rules_path).unwrap()).unwrap();
         assert_eq!(
-            game_rules
-                .get_compound("data")
-                .unwrap()
-                .get_int("DataVersion"),
+            game_rules.get_int("DataVersion"),
             Some(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
         );
     }
@@ -1196,7 +1204,7 @@ mod test {
             border_size_lerp_time: 0,
             border_warning_blocks: 5.0,
             border_warning_time: 15.0,
-            clear_weather_time: 0,
+            weather: data_files::WeatherData::default(),
             wandering_trader_spawn_delay: 24_000,
             wandering_trader_spawn_chance: 25,
             data_packs: DataPacks {
@@ -1372,7 +1380,9 @@ mod test {
         let mut level_data = LEVEL_DAT.data.clone();
         level_data.data_version = 5023;
         level_data.day_time = 24000;
-        level_data.clear_weather_time = 100;
+        level_data.weather.clear_weather_time = 100;
+        level_data.weather.raining = true;
+        level_data.weather.rain_time = 700;
         level_data.world_gen_settings = WorldGenSettings::new(Seed(9999));
 
         AnvilLevelInfo
@@ -1400,6 +1410,15 @@ mod test {
             );
         }
 
+        // Vanilla only reads the version next to `data`, and refuses the file without it.
+        for file_name in &expected_files {
+            let file = File::open(data_dir.join(file_name)).unwrap();
+            let root = read_gzip_compound_tag(file).unwrap();
+            assert!(root.get_int("DataVersion").is_some(), "{file_name}");
+            let data = root.get_compound("data").unwrap();
+            assert!(data.get("DataVersion").is_none(), "{file_name}");
+        }
+
         // Verify world_gen_settings.dat read
         let loaded_wgs =
             crate::world_info::data_files::read_world_gen_settings(temp_dir.path()).unwrap();
@@ -1408,6 +1427,8 @@ mod test {
         // Verify weather.dat read
         let loaded_weather = crate::world_info::data_files::read_weather(temp_dir.path());
         assert_eq!(loaded_weather.clear_weather_time, 100);
+        assert!(loaded_weather.raining);
+        assert_eq!(loaded_weather.rain_time, 700);
 
         // Verify world_clocks.dat read
         let loaded_clocks = crate::world_info::data_files::read_world_clocks(temp_dir.path());

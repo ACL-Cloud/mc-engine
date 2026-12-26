@@ -92,9 +92,13 @@ pub trait BlockEntity: Any + Send + Sync {
     /// Clears the pending loot-table key and runs `generate` with it and the seed.
     /// Implementations reserve the one-time unpack under the loot lock, release both chest locks
     /// before generation, then place into still-empty slots.
-    // TODO vanilla `RandomizableContainerBlockEntity`: barrels, shulker boxes, dispensers, droppers, hoppers,
-    // crafters and decorated pots hold loot tables too. Only chests implement this.
     fn unpack_loot_table_with(&self, _generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {}
+
+    /// Whether the pending loot is unpacked as soon as anything looks the block entity up. Chests
+    /// wait for the player who opens them.
+    fn unpacks_loot_on_access(&self) -> bool {
+        false
+    }
 
     /// Returns `true` if this block entity has a pending deferred loot table that has
     /// not yet been unpacked. Does not consume the loot table.
@@ -371,6 +375,73 @@ pub(crate) fn can_unlock(lock: &LockImpl, mut key: ItemStack) -> bool {
     decode_key(&mut key);
     lock.unlocks_with(&key)
 }
+
+/// The loot table a structure left in a container, until its items are needed.
+#[derive(Default)]
+pub struct PendingLoot {
+    pub table: std::sync::Mutex<Option<String>>,
+    pub seed: i64,
+}
+
+impl PendingLoot {
+    #[must_use]
+    pub fn from_nbt(nbt: &NbtCompound) -> Self {
+        Self {
+            table: std::sync::Mutex::new(nbt.get_string("LootTable").map(str::to_owned)),
+            seed: nbt.get_numeric_long("LootTableSeed").unwrap_or(0),
+        }
+    }
+
+    /// Writes the pending loot. Returns `false` when there is none, so the items must be saved.
+    pub fn write_nbt(&self, nbt: &mut NbtCompound) -> bool {
+        let Some(table) = self.key() else {
+            return false;
+        };
+        nbt.put_string("LootTable", table);
+        if self.seed != 0 {
+            nbt.put_long("LootTableSeed", self.seed);
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn key(&self) -> Option<String> {
+        self.table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// The `BlockEntity` methods of a container with a `loot: PendingLoot` and `items`.
+macro_rules! pending_loot_methods {
+    () => {
+        fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
+            let unpacked = $crate::world::loot::unpack_loot_into_slots(
+                &self.loot.table,
+                self.loot.seed,
+                &self.items,
+                generate,
+            );
+            if unpacked.is_some() {
+                pumpkin_inventory::Inventory::mark_dirty(self);
+            }
+        }
+
+        fn unpacks_loot_on_access(&self) -> bool {
+            true
+        }
+
+        fn has_loot_table(&self) -> bool {
+            self.loot.key().is_some()
+        }
+
+        fn loot_table_key(&self) -> Option<String> {
+            self.loot.key()
+        }
+    };
+}
+pub(crate) use pending_loot_methods;
 
 impl ContainerMetadata {
     #[must_use]

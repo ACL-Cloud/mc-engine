@@ -9,6 +9,7 @@ use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::
 use pumpkin_world::chunk::ChunkHeightmapType::{MotionBlocking, WorldSurface};
 use pumpkin_world::world::BlockAccessor;
 use pumpkin_world::world::BlockFlags;
+use pumpkin_world::world_info::data_files::WeatherData;
 use rand::{RngExt, rng};
 use std::sync::Arc;
 
@@ -60,6 +61,38 @@ impl Weather {
             old_thunder_level: 0.0,
             weather_cycle_enabled: true,
         }
+    }
+
+    /// Resumes stored weather. Like vanilla, rain that was falling is at full strength at once.
+    #[must_use]
+    pub const fn resume(stored: &WeatherData) -> Self {
+        let rain_level = if stored.raining { 1.0 } else { 0.0 };
+        let thunder_level = if stored.raining && stored.thundering {
+            1.0
+        } else {
+            0.0
+        };
+        Self {
+            clear_weather_time: stored.clear_weather_time,
+            raining: stored.raining,
+            rain_time: stored.rain_time,
+            thundering: stored.thundering,
+            thunder_time: stored.thunder_time,
+            rain_level,
+            old_rain_level: rain_level,
+            thunder_level,
+            old_thunder_level: thunder_level,
+            weather_cycle_enabled: true,
+        }
+    }
+
+    /// Records this weather in `data`.
+    pub const fn store(&self, data: &mut WeatherData) {
+        data.clear_weather_time = self.clear_weather_time;
+        data.raining = self.raining;
+        data.rain_time = self.rain_time;
+        data.thundering = self.thundering;
+        data.thunder_time = self.thunder_time;
     }
 
     pub fn set_weather_parameters(

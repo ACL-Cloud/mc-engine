@@ -216,9 +216,10 @@ impl PoiRegion {
             let mut rec_list = Vec::new();
             for rec in &sec_data.records {
                 let mut rec_comp = pumpkin_nbt::compound::NbtCompound::new();
-                rec_comp.put_int("x", rec.x);
-                rec_comp.put_int("y", rec.y);
-                rec_comp.put_int("z", rec.z);
+                rec_comp.put(
+                    "pos",
+                    pumpkin_nbt::tag::NbtTag::IntArray(vec![rec.x, rec.y, rec.z]),
+                );
                 rec_comp.put_string("type", rec.poi_type.clone());
                 rec_comp.put_int("free_tickets", rec.free_tickets);
                 rec_list.push(pumpkin_nbt::tag::NbtTag::Compound(rec_comp));
@@ -258,10 +259,20 @@ impl PoiRegion {
                     {
                         for rec_t in rec_list {
                             if let pumpkin_nbt::tag::NbtTag::Compound(rc) = rec_t {
+                                // Older saves of this engine hold `x`, `y` and `z`.
+                                let position = rc
+                                    .get_int_array("pos")
+                                    .and_then(|pos| <[i32; 3]>::try_from(pos).ok())
+                                    .or_else(|| {
+                                        Some([rc.get_int("x")?, rc.get_int("y")?, rc.get_int("z")?])
+                                    });
+                                let Some([x, y, z]) = position else {
+                                    continue;
+                                };
                                 records.push(PoiEntry {
-                                    x: rc.get_int("x").unwrap_or(0),
-                                    y: rc.get_int("y").unwrap_or(0),
-                                    z: rc.get_int("z").unwrap_or(0),
+                                    x,
+                                    y,
+                                    z,
                                     poi_type: rc
                                         .get_string("type")
                                         .unwrap_or(POI_TYPE_NETHER_PORTAL)

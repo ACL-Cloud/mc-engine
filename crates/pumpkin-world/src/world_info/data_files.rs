@@ -58,8 +58,8 @@ impl Default for WeatherData {
             raining: false,
             thundering: false,
             thunder_time: 0,
-            clear_weather_time: -1,
-            data_version: 0,
+            clear_weather_time: 0,
+            data_version: MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
         }
     }
 }
@@ -186,7 +186,10 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
                     thunder_time: c.get_int("thunder_time").unwrap_or(0),
                     raining: c.get_bool("raining").unwrap_or(false),
                     thundering: c.get_bool("thundering").unwrap_or(false),
-                    data_version: c.get_int("DataVersion").unwrap_or(0),
+                    data_version: compound
+                        .get_int("DataVersion")
+                        .or_else(|| c.get_int("DataVersion"))
+                        .unwrap_or(0),
                 }
             }
             Err(e) => {
@@ -556,7 +559,6 @@ pub fn write_world_gen_settings(
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("world_gen_settings.dat");
     let mut inner = NbtCompound::new();
-    inner.put_int("DataVersion", data_version);
     inner.put_long("seed", settings.seed);
     inner.put_bool("generate_structures", true);
     inner.put_bool("bonus_chest", false);
@@ -601,6 +603,7 @@ pub fn write_world_gen_settings(
     inner.put_compound("dimensions", dims_comp);
 
     let mut root = NbtCompound::new();
+    root.put_int("DataVersion", data_version);
     root.put_compound("data", inner);
     replace_compound(&path, root, None)
 }
@@ -618,9 +621,10 @@ pub fn game_rules_to_nbt(level: &LevelData, data_version: i32) -> NbtCompound {
             GameRuleValue::Int(i) => inner.put(&key, NbtTag::Int(*i as i32)),
         }
     }
-    inner.put_int("DataVersion", data_version);
 
+    // Vanilla reads the version next to `data`, and rejects a rule it doesn't know inside it.
     let mut root = NbtCompound::new();
+    root.put_int("DataVersion", data_version);
     root.put_compound("data", inner);
     root
 }
@@ -726,12 +730,12 @@ fn world_clocks_from_nbt(root: &NbtCompound) -> WorldClocksData {
         return result;
     };
 
-    result.data_version = inner.get_int("DataVersion").unwrap_or(0);
+    result.data_version = root
+        .get_int("DataVersion")
+        .or_else(|| inner.get_int("DataVersion"))
+        .unwrap_or(0);
 
     for (key, tag) in &inner.child_tags {
-        if key.as_ref() == "DataVersion" {
-            continue;
-        }
         if let NbtTag::Compound(dim_compound) = tag {
             let total_ticks = dim_compound.get_long("total_ticks").unwrap_or(0);
             result
@@ -756,9 +760,9 @@ pub fn write_world_clocks(
         dim_compound.put_long("total_ticks", clock.total_ticks);
         inner.put_compound(dim_name, dim_compound);
     }
-    inner.put_int("DataVersion", clocks.data_version);
 
     let mut root = NbtCompound::new();
+    root.put_int("DataVersion", clocks.data_version);
     root.put_compound("data", inner);
 
     replace_compound(&path, root, None)
