@@ -283,6 +283,35 @@ impl World {
         (collisions, positions)
     }
 
+    /// The block shapes a player's own move is checked against. Shapes the client resolves from
+    /// state the server only learns later (sneaking on scaffolding, boots on powder snow, blocks
+    /// pushed by a piston) are left out, so a legitimate move is never refused because of them.
+    pub(crate) fn client_move_colliders(&self, area: BoundingBox) -> Vec<BoundingBox> {
+        // One lower, for the shapes taller than their block (fences, walls).
+        let min = BlockPos::floored_v(area.min.add_raw(0.0, -0.50001, 0.0));
+        let mut colliders = Vec::new();
+        for pos in BlockPos::iterate(min, area.max_block_pos()) {
+            let state = self.get_block_state(&pos);
+            if state.is_air() {
+                continue;
+            }
+            let block = Block::from_state_id(state.id);
+            if block == &Block::SCAFFOLDING
+                || block == &Block::POWDER_SNOW
+                || block == &Block::MOVING_PISTON
+            {
+                continue;
+            }
+            colliders.extend(
+                state
+                    .get_block_collision_shapes_at(&pos)
+                    .map(|shape| shape.at_pos(pos))
+                    .filter(|shape| shape.intersects(&area)),
+            );
+        }
+        colliders
+    }
+
     fn liquid_collision_shape_for_entity(
         entity: &dyn EntityBase,
         world: &Self,
