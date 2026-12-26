@@ -44,6 +44,12 @@ pub struct JavaConfig {
     /// Message of the Day; the server's description displayed on the status screen.
     #[toml(default = Self::default().motd)]
     pub motd: String,
+    /// Whether the server answers the server list at all.
+    #[toml(default = Self::default().enable_status)]
+    pub enable_status: bool,
+    /// Whether the server list hides who is online. The number of players stays visible.
+    #[toml(default = Self::default().hide_online_players)]
+    pub hide_online_players: bool,
     /// Authentication settings for client connections.
     #[toml(default = Self::default().authentication)]
     pub authentication: AuthenticationConfig,
@@ -73,6 +79,8 @@ impl Default for JavaConfig {
             keep_alive_time: 15,
             compression: CompressionConfig::default(),
             motd: "A blazingly fast Pumpkin server!".to_string(),
+            enable_status: true,
+            hide_online_players: false,
             authentication: AuthenticationConfig::default(),
             packet_limiter: PacketLimiterConfig::default(),
             book_size: BookSizeConfig::default(),

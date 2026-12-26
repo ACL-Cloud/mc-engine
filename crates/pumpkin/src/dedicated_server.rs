@@ -5,7 +5,7 @@ use std::{
 };
 
 use pumpkin::DedicatedServerOptions;
-use pumpkin_config::{LoadConfiguration, PumpkinConfig};
+use pumpkin_config::{LoadConfiguration, PumpkinConfig, server_properties};
 use pumpkin_core::{
     PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
 };
@@ -29,7 +29,8 @@ pub async fn run(options: DedicatedServerOptions) {
 
     let exec_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
 
-    let config = PumpkinConfig::load(&exec_dir);
+    let mut config = PumpkinConfig::load(&exec_dir);
+    let ignored_properties = server_properties::apply(&exec_dir, &mut config);
 
     if options.init_settings {
         exit(0);
@@ -38,6 +39,9 @@ pub async fn run(options: DedicatedServerOptions) {
     let vanilla_data = VanillaData::load();
 
     pumpkin_core::init_logger(&config.advanced);
+    for problem in ignored_properties {
+        warn!("{problem}");
+    }
 
     if let Some(target_arg) = options.convert_world {
         let anvil_default = match &config.advanced.world.chunk {
