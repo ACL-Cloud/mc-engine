@@ -163,6 +163,9 @@ pub struct ChunkSender {
     parked_chunks: FxHashMap<Vector2<i32>, u64>,
     /// `parked_chunks` entries in release order; stale ones are skipped.
     park_queue: VecDeque<(u64, Vector2<i32>)>,
+    /// The client still has to be told that it changes world: until then it would read any chunk
+    /// with the height of the world it leaves.
+    held_for_respawn: bool,
     /// Counts `prepare_batch` calls.
     batch_tick: u64,
     /// Monotonic across resets, so a superseded dispatch can never match again.
@@ -185,6 +188,7 @@ impl ChunkSender {
             encode_failures: FxHashMap::default(),
             parked_chunks: FxHashMap::default(),
             park_queue: VecDeque::new(),
+            held_for_respawn: false,
             batch_tick: 0,
             next_delivery_token: 0,
             sender_state: Arc::new(()),
@@ -205,6 +209,17 @@ impl ChunkSender {
         self.sender_state = Arc::new(());
         self.in_flight_batches = 0;
         self.send_quota = 0.0;
+    }
+
+    /// Starts over for another world, and sends nothing until [`Self::release_after_respawn`].
+    pub fn reset_for_world_change(&mut self) {
+        self.reset();
+        self.held_for_respawn = true;
+    }
+
+    /// The respawn packet is queued, so chunks of the new world can follow it.
+    pub const fn release_after_respawn(&mut self) {
+        self.held_for_respawn = false;
     }
 
     #[must_use]
@@ -479,6 +494,9 @@ impl ChunkSender {
     ) -> Option<PreparedBatch> {
         self.batch_tick += 1;
         self.release_parked();
+        if self.held_for_respawn {
+            return None;
+        }
 
         if version >= JavaMinecraftVersion::V_1_20_2 && self.in_flight_batches >= self.max_in_flight
         {
