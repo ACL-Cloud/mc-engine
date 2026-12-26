@@ -106,6 +106,14 @@ pub struct GenerationSchedule {
     generation_pool: Arc<rayon::ThreadPool>,
 }
 
+/// Lowers the priority of this thread: on a server with one or two cores, generating land for
+/// exploring players must not take the time of the tick.
+fn yield_to_ticks() {
+    // SAFETY: a plain system call. On Linux, `0` is the calling thread alone.
+    #[cfg(target_os = "linux")]
+    let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+}
+
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
         let previous = self.public_chunk_map.insert(pos, chunk);
@@ -166,6 +174,7 @@ impl GenerationSchedule {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(gen_threads)
                 .thread_name(|i| format!("ChunkGen-{i}"))
+                .start_handler(|_| yield_to_ticks())
                 .exit_handler(move |_| {
                     if remaining.fetch_sub(1, AcqRel) == 1 {
                         stopped.cancel();
