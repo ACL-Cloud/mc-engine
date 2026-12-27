@@ -420,6 +420,15 @@ impl EntityBase for ItemFrameEntity {
         if let Some(item_compound) = item.stack.to_nbt() {
             nbt.put_compound("Item", item_compound);
         }
+        nbt.put(
+            "block_pos",
+            crate::entity::ai::brain::memory::codec::block_pos_to_tag(super::hanging_block(
+                self.entity.pos.load(),
+                self.get_facing(),
+                1,
+                1,
+            )),
+        );
         nbt.put_float("ItemDropChance", self.item_drop_chance.load());
         nbt.put_byte("ItemRotation", self.rotation.load(Ordering::Relaxed) as i8);
         nbt.put_byte("Facing", self.facing.load(Ordering::Relaxed) as i8);

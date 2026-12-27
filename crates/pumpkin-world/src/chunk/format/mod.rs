@@ -15,6 +15,7 @@ use pumpkin_util::resource_location::{FromResourceLocation, ResourceLocation, To
 use rustc_hash::FxHashMap;
 
 use crate::{
+    block::BlockStateCodec,
     chunk::{
         ChunkEntityData, ChunkReadingError, ChunkSerializingError,
         format::anvil::{SingleChunkDataSerializer, WORLD_DATA_VERSION},
@@ -29,8 +30,8 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 
 use super::{
-    ChunkData, ChunkHeightmaps, ChunkLight, ChunkParsingError, ChunkSections,
-    palette::{BiomePalette, BlockPalette},
+    ChunkData, ChunkHeightmaps, ChunkLight, ChunkParsingError, ChunkSections, block_biomes_of,
+    palette::{BiomePalette, BlockPalette, SectionBiomePalette},
 };
 pub mod anvil;
 pub mod linear;
@@ -67,6 +68,9 @@ fn read_pump_biome_names(
     }
     Ok(ids)
 }
+
+/// 4096 entries take at least one bit each, 64 entries never this much.
+const PER_BLOCK_BIOME_MIN_LONGS: usize = 64;
 
 /// Root tags `internal_from_bytes` consumes or `internal_to_bytes` regenerates.
 /// Everything else a chunk carries is data this server does not model, and it
@@ -200,31 +204,8 @@ fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId
                     pumpkin_nbt::tag::NbtTag::Short(x) => BlockStateId::new_or_air(*x as u16),
                     pumpkin_nbt::tag::NbtTag::Byte(x) => BlockStateId::new_or_air(*x as u16),
                     pumpkin_nbt::tag::NbtTag::Long(x) => BlockStateId::new_or_air(*x as u16),
-                    pumpkin_nbt::tag::NbtTag::String(s) => {
-                        let entry =
-                            crate::generation::structure::template::PaletteEntry::new(s.to_string());
-                        if let Some(state) =
-                            crate::generation::structure::template::BlockStateResolver::resolve_simple(
-                                &entry,
-                            )
-                        {
-                            return state.id;
-                        }
-                        BlockStateId::AIR
-                    }
-                    pumpkin_nbt::tag::NbtTag::Compound(compound) => {
-                        if let Ok(entry) =
-                            crate::generation::structure::template::PaletteEntry::from_nbt_compound(
-                                compound,
-                            )
-                            && let Some(state) =
-                                crate::generation::structure::template::BlockStateResolver::resolve_simple(
-                                    &entry,
-                                )
-                        {
-                            return state.id;
-                        }
-                        BlockStateId::AIR
+                    pumpkin_nbt::tag::NbtTag::String(_) | pumpkin_nbt::tag::NbtTag::Compound(_) => {
+                        BlockStateCodec::state_from_nbt(t).unwrap_or(BlockStateId::AIR)
                     }
                     _ => BlockStateId::AIR,
                 })
@@ -711,6 +692,8 @@ impl ChunkData {
         let mut sky_lights = vec![LightContainer::Empty(0); section_count];
         let mut block_palettes = vec![BlockPalette::default(); section_count];
         let mut biome_palettes = vec![BiomePalette::default(); section_count];
+        let mut block_biomes = Vec::new();
+        let mut knows_block_biomes = true;
 
         if let Some(sections_list) = root_tag.get_list("sections") {
             for section_tag in sections_list {
@@ -789,8 +772,22 @@ impl ChunkData {
                             .flatten()
                             .unwrap_or_else(|| vec![0].into_boxed_slice());
 
-                        biome_palettes[index] =
-                            BiomePalette::from_disk_nbt(ChunkSectionBiomes { data, palette });
+                        let biomes = ChunkSectionBiomes { data, palette };
+                        biome_palettes[index] = match &biomes.data {
+                            // Since 26.4 a finished chunk stores the biome of every block.
+                            Some(data) if data.len() >= PER_BLOCK_BIOME_MIN_LONGS => {
+                                let noise_biomes =
+                                    SectionBiomePalette::from_disk_nbt(&biomes).to_noise_biomes();
+                                if let Ok(index) = u8::try_from(index) {
+                                    block_biomes.push((index, biomes));
+                                }
+                                noise_biomes
+                            }
+                            data => {
+                                knows_block_biomes &= data.is_none();
+                                BiomePalette::from_disk_nbt(biomes)
+                            }
+                        };
                     } else {
                         biome_palettes[index] = BiomePalette::default();
                     }
@@ -816,6 +813,7 @@ impl ChunkData {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
+            block_biomes: RwLock::new(knows_block_biomes.then(|| block_biomes.into_boxed_slice())),
             min_y,
         };
 
@@ -957,6 +955,12 @@ impl ChunkData {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        let block_biomes = self
+            .section
+            .block_biomes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
         let min_section_y = (self.section.min_y >> 4) as i8;
 
         let mut root_compound = NbtCompound::new();
@@ -1025,30 +1029,19 @@ impl ChunkData {
             let palette_tags: Vec<NbtTag> = block_states_nbt
                 .palette
                 .iter()
-                .map(|&id| {
-                    let block = Block::from_state_id(id);
-                    let mut comp = NbtCompound::new();
-                    let name = if block.name.starts_with("minecraft:") {
-                        block.name.to_string()
-                    } else {
-                        format!("minecraft:{}", block.name)
-                    };
-                    comp.put_string("Name", name);
-                    if !block.property_slots.is_empty() {
-                        let mut props_comp = NbtCompound::new();
-                        for p in block.property_values(id) {
-                            props_comp.put_string(p.key_str(), p.value_str().to_string());
-                        }
-                        comp.put_compound("Properties", props_comp);
-                    }
-                    NbtTag::Compound(comp)
-                })
+                .map(|&id| BlockStateCodec::state_to_nbt(id))
                 .collect();
             bs_comp.put_list("palette", palette_tags);
             section_comp.put_compound("block_states", bs_comp);
 
             // biomes
-            let biomes_nbt = biome_lock[i].to_disk_nbt();
+            let biomes_nbt = block_biomes
+                .as_deref()
+                .and_then(|known| block_biomes_of(known, i))
+                .cloned()
+                .unwrap_or_else(|| {
+                    SectionBiomePalette::from_noise_biomes(&biome_lock[i]).to_disk_nbt()
+                });
             let mut b_comp = NbtCompound::new();
             if let Some(ref data_arr) = biomes_nbt.data {
                 b_comp.put("data", NbtTag::LongArray(data_arr.to_vec()));
@@ -1666,6 +1659,7 @@ impl ChunkData {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
+            block_biomes: RwLock::new(None),
             min_y,
         };
         let light_engine = ChunkLight {
@@ -2241,7 +2235,7 @@ impl Default for LightContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_data::Block;
+    use pumpkin_data::{Block, chunk::Biome};
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_nbt::tag::NbtTag;
 
@@ -2396,6 +2390,53 @@ mod tests {
         let root = saved_root_tag(&chunk.to_bytes().expect("chunk serializes"));
         assert_eq!(root.get_string("status"), Some("minecraft:full"));
         assert_eq!(root.get_string("Status"), Some("minecraft:full"));
+    }
+
+    fn section_biomes_of(root: &NbtCompound, section: usize) -> &NbtCompound {
+        match &root.get_list("sections").expect("sections")[section] {
+            NbtTag::Compound(section) => section.get_compound("biomes").expect("biomes"),
+            _ => panic!("section is not a compound"),
+        }
+    }
+
+    #[test]
+    fn a_biome_per_block_survives_load_and_save() {
+        // Taiga on the blocks with an odd x, so no 4x4x4 cell can describe the section.
+        let mut biomes = NbtCompound::new();
+        biomes.put(
+            "palette",
+            NbtTag::List(vec![
+                NbtTag::String("minecraft:plains".into()),
+                NbtTag::String("minecraft:taiga".into()),
+            ]),
+        );
+        biomes.put(
+            "data",
+            NbtTag::LongArray(vec![0xAAAA_AAAA_AAAA_AAAA_u64.cast_signed(); 64]),
+        );
+        let mut section = test_section(0, "minecraft:stone", false);
+        section.put("biomes", NbtTag::Compound(biomes.clone()));
+        let chunk = ChunkData::from_bytes(&test_chunk(vec![section]).write(), Vector2::new(0, 0))
+            .expect("chunk parses");
+
+        let blocks = chunk.section.per_block_biomes().expect("biomes are known");
+        assert_eq!(blocks[0].get(0, 0, 0), Biome::PLAINS.id);
+        assert_eq!(blocks[0].get(1, 0, 0), Biome::TAIGA.id);
+
+        let root = saved_root_tag(&chunk.to_bytes().expect("chunk serializes"));
+        assert_eq!(section_biomes_of(&root, 0), &biomes);
+    }
+
+    #[test]
+    fn mixed_biomes_are_saved_for_every_block() {
+        let chunk = ChunkData::empty(0, 0);
+        chunk.section.set_relative_biome(0, 0, 0, Biome::TAIGA.id);
+
+        let root = saved_root_tag(&chunk.to_bytes().expect("chunk serializes"));
+        let biomes = section_biomes_of(&root, 0);
+        // Vanilla refuses anything but 4096 entries, 64 per long here.
+        assert_eq!(biomes.get_long_array("data").expect("data").len(), 64);
+        assert!(section_biomes_of(&root, 1).get("data").is_none());
     }
 
     #[test]

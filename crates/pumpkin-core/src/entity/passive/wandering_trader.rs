@@ -781,10 +781,10 @@ impl Mob for WanderingTraderEntity {
                         && buy_b.as_ref().is_none_or(|stack| !stack.is_empty())
                     {
                         let uses = recipe.get_int("uses").unwrap_or(0);
-                        let max_uses = recipe.get_int("maxUses").unwrap_or(12);
+                        let max_uses = recipe.get_int("maxUses").unwrap_or(4);
                         let reward_exp = recipe.get_bool("rewardExp").unwrap_or(true);
-                        let xp = recipe.get_int("xp").unwrap_or(2);
-                        let price_multiplier = recipe.get_float("priceMultiplier").unwrap_or(0.05);
+                        let xp = recipe.get_int("xp").unwrap_or(1);
+                        let price_multiplier = recipe.get_float("priceMultiplier").unwrap_or(0.0);
                         let special_price = recipe.get_int("specialPrice").unwrap_or(0);
                         let demand = recipe.get_int("demand").unwrap_or(0);
 

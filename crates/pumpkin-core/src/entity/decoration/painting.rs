@@ -224,6 +224,12 @@ impl EntityBase for PaintingEntity {
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         let index = self.entity.data.load(Ordering::Relaxed) as u8;
         let direction = BlockDirection::from_index(index).unwrap_or(BlockDirection::South);
+        nbt.put(
+            "block_pos",
+            crate::entity::ai::brain::memory::codec::block_pos_to_tag(
+                self.hanging_block(self.entity.pos.load()),
+            ),
+        );
         nbt.put_byte("facing", facing_to_horizontal(direction) as i8);
         let variant_id = self.variant_id.load(Ordering::Relaxed);
         let variant_str =

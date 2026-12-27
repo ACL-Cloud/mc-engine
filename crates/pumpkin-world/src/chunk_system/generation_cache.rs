@@ -704,9 +704,9 @@ impl Cache {
                         .surface_biomes
                         .take()
                         .expect("surface stage requires a complete biome neighborhood");
-                    self.chunks[mid]
-                        .get_proto_chunk_mut()
-                        .step_to_surface(noise_gen, &surface_biomes);
+                    let chunk = self.chunks[mid].get_proto_chunk_mut();
+                    chunk.resolve_block_biomes(&surface_biomes);
+                    chunk.step_to_surface(noise_gen, &surface_biomes);
                 }
                 generator::WorldGenerator::Flat(flat_gen) => {
                     flat_gen.step_to_surface(self.chunks[mid].get_proto_chunk_mut());
@@ -719,7 +719,9 @@ impl Cache {
                         .surface_biomes
                         .take()
                         .expect("surface stage requires a complete biome neighborhood");
-                    hybrid.run_surface(self.chunks[mid].get_proto_chunk_mut(), &surface_biomes);
+                    let chunk = self.chunks[mid].get_proto_chunk_mut();
+                    chunk.resolve_block_biomes(&surface_biomes);
+                    hybrid.run_surface(chunk, &surface_biomes);
                 }
             },
             StagedChunkEnum::Carvers => match generator {

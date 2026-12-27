@@ -37,9 +37,12 @@ pub struct ShulkerBoxBlockEntity {
     // Viewer
     pub viewers: ViewerCountTracker,
     pub metadata: super::ContainerMetadata,
+    pub loot: super::PendingLoot,
 }
 
 impl BlockEntity for ShulkerBoxBlockEntity {
+    super::pending_loot_methods!();
+
     fn resource_location(&self) -> &'static str {
         Self::ID
     }
@@ -61,6 +64,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::from_nbt(nbt),
+            loot: super::PendingLoot::from_nbt(nbt),
         };
 
         pumpkin_inventory::sync_read_items_from_nbt(
@@ -75,7 +79,9 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_inventory_nbt(nbt, true);
+        if !self.loot.write_nbt(nbt) {
+            self.write_inventory_nbt(nbt, true);
+        }
         self.metadata.write_nbt(nbt);
     }
 
@@ -229,6 +235,7 @@ impl ShulkerBoxBlockEntity {
             progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::default(),
+            loot: super::PendingLoot::default(),
         }
     }
 

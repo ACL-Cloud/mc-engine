@@ -4,14 +4,15 @@ use std::sync::{
     atomic::{AtomicI8, AtomicI32, AtomicU8, Ordering},
 };
 
-use pumpkin_data::{damage::DamageType, item_stack::ItemStack};
+use pumpkin_data::{BlockStateId, damage::DamageType, item_stack::ItemStack};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{
     codec::{item_stack_seralizer::ItemStackSerializer, var_int::VarInt},
     java::client::play::MetadataSerializer,
     ser::{NetworkWriteExt, WritingError},
 };
-use pumpkin_util::{math::vector3::Vector3, text::TextComponent};
+use pumpkin_util::{math::vector3::Vector3, text::TextComponent, version::JavaMinecraftVersion};
+use pumpkin_world::block::BlockStateCodec;
 
 use crate::{
     entity::{Entity, EntityBase, living::LivingEntity},
@@ -698,12 +699,23 @@ impl EntityBase for BlockDisplayEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
-        nbt.put_int("block_state", self.block_state.load(Ordering::Relaxed));
+        if let Some(state) = u16::try_from(self.get_block_state())
+            .ok()
+            .and_then(BlockStateId::new)
+        {
+            nbt.put("block_state", BlockStateCodec::state_to_nbt(state));
+        }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.display.read_display_nbt(nbt);
-        if let Some(state) = nbt.get_int("block_state") {
+        // Older saves of this engine hold the number of the state.
+        let state = nbt.get("block_state").and_then(|state| {
+            state.extract_int().or_else(|| {
+                BlockStateCodec::state_from_nbt(state).map(|state| i32::from(state.as_u16()))
+            })
+        });
+        if let Some(state) = state {
             self.block_state.store(state, Ordering::Relaxed);
         }
     }
@@ -827,6 +839,9 @@ impl EntityBase for ItemDisplayEntity {
             _ => "none",
         };
         nbt.put_string("item_display", display_mode_str.to_string());
+        if let Some(item) = self.get_item().to_nbt() {
+            nbt.put_compound("item", item);
+        }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -844,6 +859,15 @@ impl EntityBase for ItemDisplayEntity {
                 _ => 0,
             };
             self.item_display.store(mode, Ordering::Relaxed);
+        }
+        if let Some(item) = nbt
+            .get_compound("item")
+            .and_then(ItemStack::read_item_stack)
+        {
+            *self
+                .item_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = item;
         }
     }
 
@@ -1072,15 +1096,12 @@ impl EntityBase for TextDisplayEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
-        let text_json_res = pumpkin_util::serde_json::to_string(
-            &*self
-                .text
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        nbt.put(
+            "text",
+            self.get_text()
+                .0
+                .to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
         );
-        if let Ok(text_json) = text_json_res {
-            nbt.put_string("text", text_json);
-        }
         nbt.put_int("line_width", self.line_width.load(Ordering::Relaxed));
         nbt.put_int("background", self.background.load(Ordering::Relaxed));
         nbt.put_byte("text_opacity", self.text_opacity.load(Ordering::Relaxed));
@@ -1101,9 +1122,13 @@ impl EntityBase for TextDisplayEntity {
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.display.read_display_nbt(nbt);
-        if let Some(text_json) = nbt.get_string("text")
-            && let Ok(component) = pumpkin_util::serde_json::from_str(text_json)
-        {
+        if let Some(text) = nbt.get("text") {
+            // Worlds saved before hold the component as JSON in a string.
+            let component = text
+                .extract_string()
+                .filter(|text| text.starts_with('{'))
+                .and_then(|json| pumpkin_util::serde_json::from_str(json).ok())
+                .unwrap_or_else(|| TextComponent::from_nbt(text));
             *self
                 .text
                 .lock()

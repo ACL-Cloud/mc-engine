@@ -1631,9 +1631,46 @@ const BIOME_NETWORK_MIN_MAP_BITS: u8 = 1;
 const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
 pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 
+/// Biomes of every block of a section, as Anvil files and the network store them.
 pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
 impl SectionBiomePalette {
+    #[must_use]
+    pub fn from_disk_nbt(nbt: &ChunkSectionBiomes) -> Self {
+        Self::from_palette_and_packed_data(
+            &nbt.palette,
+            nbt.data.as_deref().unwrap_or_default(),
+            BIOME_DISK_MIN_BITS,
+        )
+    }
+
+    #[must_use]
+    pub fn to_disk_nbt(&self) -> ChunkSectionBiomes {
+        let (palette, packed_data) = self.to_palette_and_packed_data(self.bits_per_entry());
+        ChunkSectionBiomes {
+            data: (!packed_data.is_empty()).then_some(packed_data),
+            palette,
+        }
+    }
+
+    /// The biome of each 4x4x4 cell, read from the block that is closest to the cell's own point
+    /// before vanilla's zoom moves the borders.
+    #[must_use]
+    pub fn to_noise_biomes(&self) -> BiomePalette {
+        BiomePalette::from_fn(|x, y, z| self.get(x * 4 + 2, y * 4 + 2, z * 4 + 2))
+    }
+
+    /// Every block takes the biome of its 4x4x4 cell.
+    #[must_use]
+    pub fn from_noise_biomes(biomes: &BiomePalette) -> Self {
+        match biomes {
+            BiomePalette::Homogeneous(biome) => Self::Homogeneous(*biome),
+            BiomePalette::Heterogeneous(_) => {
+                Self::from_fn(|x, y, z| biomes.get(x >> 2, y >> 2, z >> 2))
+            }
+        }
+    }
+
     #[must_use]
     pub fn convert_network(&self) -> NetworkSerialization<u8> {
         match self {

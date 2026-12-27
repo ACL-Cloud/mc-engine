@@ -40,6 +40,7 @@ pub struct HopperBlockEntity {
     pub cooldown_time: AtomicI32,
     pub ticked_game_time: AtomicI64,
     pub metadata: super::ContainerMetadata,
+    pub loot: super::PendingLoot,
 }
 
 #[must_use]
@@ -65,12 +66,16 @@ fn hopper_properties(block: BlockId, state_id: BlockStateId) -> Option<HopperLik
 }
 
 impl BlockEntity for HopperBlockEntity {
+    super::pending_loot_methods!();
+
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put(
             TRANSFER_COOLDOWN_TAG,
             NbtTag::Int(self.cooldown_time.load(Ordering::Relaxed)),
         );
-        self.write_inventory_nbt(nbt, true);
+        if !self.loot.write_nbt(nbt) {
+            self.write_inventory_nbt(nbt, true);
+        }
         self.metadata.write_nbt(nbt);
     }
 
@@ -89,6 +94,7 @@ impl BlockEntity for HopperBlockEntity {
             ),
             ticked_game_time: AtomicI64::new(0),
             metadata: super::ContainerMetadata::from_nbt(nbt),
+            loot: super::PendingLoot::from_nbt(nbt),
         };
 
         pumpkin_inventory::sync_read_items_from_nbt(
@@ -235,6 +241,7 @@ impl HopperBlockEntity {
             cooldown_time: AtomicI32::new(Self::NO_COOLDOWN_TIME),
             ticked_game_time: AtomicI64::new(0),
             metadata: super::ContainerMetadata::default(),
+            loot: super::PendingLoot::default(),
         }
     }
 

@@ -1,6 +1,6 @@
 use crate::chunk::format::LightContainer;
 use crate::tick::scheduler::ChunkTickScheduler;
-use palette::{BiomePalette, BlockPalette, has_random_ticking_fluid};
+use palette::{BiomePalette, BlockPalette, SectionBiomePalette, has_random_ticking_fluid};
 use pumpkin_data::block_properties::{blocks_movement, has_random_ticks, is_air};
 use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_data::fluid::Fluid;
@@ -228,7 +228,33 @@ pub struct ChunkSections {
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     pub randomly_ticking_mask: RandomTickMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
+    /// The biome of every block, once known. `biome_sections` has one biome for 4x4x4 blocks, and
+    /// where its borders run through a chunk also depends on the neighbouring chunks.
+    pub block_biomes: RwLock<Option<BlockBiomes>>,
     pub min_y: i32,
+}
+
+/// Per-block biomes of a chunk's sections by section index. A section that is not listed has the
+/// biomes of its 4x4x4 cells, which for nearly all of them is a single one.
+pub type BlockBiomes = Box<[(u8, format::ChunkSectionBiomes)]>;
+
+pub(crate) fn pack_block_biomes(sections: &[SectionBiomePalette]) -> BlockBiomes {
+    sections
+        .iter()
+        .enumerate()
+        .filter(|(_, section)| matches!(section, SectionBiomePalette::Heterogeneous(_)))
+        .filter_map(|(index, section)| Some((u8::try_from(index).ok()?, section.to_disk_nbt())))
+        .collect()
+}
+
+pub(crate) fn block_biomes_of(
+    block_biomes: &[(u8, format::ChunkSectionBiomes)],
+    section: usize,
+) -> Option<&format::ChunkSectionBiomes> {
+    block_biomes
+        .iter()
+        .find(|(index, _)| usize::from(*index) == section)
+        .map(|(_, biomes)| biomes)
 }
 
 #[derive(Default, Clone, Copy)]
@@ -575,6 +601,7 @@ impl ChunkSections {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
+            block_biomes: RwLock::new(None),
             min_y,
         }
     }
@@ -583,6 +610,7 @@ impl ChunkSections {
     pub(crate) fn from_palettes(
         block_sections: Box<[BlockPalette]>,
         biome_sections: Box<[BiomePalette]>,
+        block_biomes: Option<BlockBiomes>,
         min_y: i32,
     ) -> Self {
         assert_eq!(
@@ -600,6 +628,7 @@ impl ChunkSections {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
+            block_biomes: RwLock::new(block_biomes),
             min_y,
         }
     }
@@ -841,6 +870,43 @@ impl ChunkSections {
         {
             section.set(relative_x, relative_y, relative_z, biome_id);
         }
+        *self
+            .block_biomes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// The biomes of every block, when they are known.
+    #[must_use]
+    pub fn per_block_biomes(&self) -> Option<Box<[SectionBiomePalette]>> {
+        let block_biomes = self
+            .block_biomes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let known = block_biomes.as_deref()?;
+        let sections = self
+            .biome_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(
+            sections
+                .iter()
+                .enumerate()
+                .map(|(index, section)| {
+                    block_biomes_of(known, index).map_or_else(
+                        || SectionBiomePalette::from_noise_biomes(section),
+                        SectionBiomePalette::from_disk_nbt,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    pub fn set_per_block_biomes(&self, sections: &[SectionBiomePalette]) {
+        *self
+            .block_biomes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pack_block_biomes(sections));
     }
 
     #[must_use]

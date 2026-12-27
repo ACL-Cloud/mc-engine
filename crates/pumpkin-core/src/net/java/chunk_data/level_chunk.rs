@@ -271,10 +271,10 @@ fn write_palette<V: Copy + Into<VarInt>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
+    use pumpkin_world::biome::cached_chunk_resolver::ChunkBiomeResolver;
 
     fn test_biomes(chunk: &ChunkData) -> Box<[SectionBiomePalette]> {
-        CachedChunkBiomeResolver::new(chunk, &dashmap::DashMap::default(), 0).fill_sections()
+        ChunkBiomeResolver::new(chunk, &dashmap::DashMap::default(), 0).fill_sections()
     }
 
     #[test]

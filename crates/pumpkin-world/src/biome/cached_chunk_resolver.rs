@@ -1,5 +1,3 @@
-use std::sync::PoisonError;
-
 use dashmap::DashMap;
 use pumpkin_util::math::{square_f64, vector2::Vector2};
 use rustc_hash::FxBuildHasher;
@@ -14,7 +12,8 @@ const MARGIN: i32 = 1;
 const SIZE: usize = 6;
 const CELLS: usize = 5;
 
-pub struct CachedChunkBiomeResolver {
+/// Finds the biome of every block of a chunk from its 4x4x4 cells and those around it.
+pub struct ChunkBiomeResolver {
     noise_biomes: Box<[u8]>,
     fiddle: Box<[[f64; 3]]>,
     y_size: usize,
@@ -23,7 +22,29 @@ pub struct CachedChunkBiomeResolver {
     min_quart_z: i32,
 }
 
-impl CachedChunkBiomeResolver {
+/// The biomes of every block of `chunk`: the ones it was generated or stored with, else worked
+/// out here and kept, unless a neighbour that decides about the borders isn't loaded.
+#[must_use]
+pub fn block_biomes(
+    chunk: &ChunkData,
+    loaded_chunks: &DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
+    biome_zoom_seed: i64,
+) -> Box<[SectionBiomePalette]> {
+    if let Some(biomes) = chunk.section.per_block_biomes() {
+        return biomes;
+    }
+    let biomes = ChunkBiomeResolver::new(chunk, loaded_chunks, biome_zoom_seed).fill_sections();
+    let own_pos = Vector2::new(chunk.x, chunk.z);
+    let has_neighbours = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| own_pos.add_raw(x, z)))
+        .all(|pos| pos == own_pos || loaded_chunks.contains_key(&pos));
+    if has_neighbours {
+        chunk.section.set_per_block_biomes(&biomes);
+    }
+    biomes
+}
+
+impl ChunkBiomeResolver {
     // Vanilla reads the margin from neighbours that are at least at the noise biome status. A
     // neighbour that isn't loaded here is replaced by the chunk's own edge.
     #[must_use]
@@ -32,57 +53,63 @@ impl CachedChunkBiomeResolver {
         loaded_chunks: &DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
         biome_zoom_seed: i64,
     ) -> Self {
-        let chunk_min_quart_x = chunk.x << 2;
-        let chunk_min_quart_z = chunk.z << 2;
-        let min_quart_x = chunk_min_quart_x - MARGIN;
-        let min_quart_y = (chunk.section.min_y >> 2) - MARGIN;
-        let min_quart_z = chunk_min_quart_z - MARGIN;
-        let y_size = chunk.section.count * QUART_PER_SECTION + 2 * MARGIN as usize;
+        let own_pos = Vector2::new(chunk.x, chunk.z);
+        let neighbours: [Option<SyncChunk>; 9] = std::array::from_fn(|index| {
+            let pos = own_pos.add_raw(index as i32 / 3 - 1, index as i32 % 3 - 1);
+            (pos != own_pos)
+                .then(|| loaded_chunks.get(&pos).map(|entry| entry.value().clone()))
+                .flatten()
+        });
+        let min_quart = Vector2::new(chunk.x << 2, chunk.z << 2);
+        Self::from_noise_biomes(
+            own_pos,
+            chunk.section.min_y,
+            chunk.section.count,
+            biome_zoom_seed,
+            |x, y, z| {
+                let dx = (x >> 2) - own_pos.x;
+                let dz = (z >> 2) - own_pos.y;
+                neighbours[((dx + 1) * 3 + dz + 1) as usize]
+                    .as_ref()
+                    .map_or_else(
+                        || {
+                            chunk.section.get_noise_biome_quart(
+                                x.clamp(min_quart.x, min_quart.x + 3),
+                                y,
+                                z.clamp(min_quart.y, min_quart.y + 3),
+                            )
+                        },
+                        |neighbour| neighbour.section.get_noise_biome_quart(x, y, z),
+                    )
+                    .unwrap_or_default()
+            },
+        )
+    }
+
+    /// `biome` gives the biome of a cell by its world coordinates, up to one cell outside the
+    /// chunk on every side.
+    pub(crate) fn from_noise_biomes(
+        chunk: Vector2<i32>,
+        min_y: i32,
+        section_count: usize,
+        biome_zoom_seed: i64,
+        biome: impl Fn(i32, i32, i32) -> u8,
+    ) -> Self {
+        let min_quart_x = (chunk.x << 2) - MARGIN;
+        let min_quart_y = (min_y >> 2) - MARGIN;
+        let min_quart_z = (chunk.y << 2) - MARGIN;
+        let y_size = section_count * QUART_PER_SECTION + 2 * MARGIN as usize;
         let len = SIZE * y_size * SIZE;
         let mut noise_biomes = vec![0u8; len].into_boxed_slice();
         let mut fiddle = vec![[0.0; 3]; len].into_boxed_slice();
-        let own_pos = Vector2::new(chunk.x, chunk.z);
-
         for x in 0..SIZE {
             for z in 0..SIZE {
                 let quart_x = min_quart_x + x as i32;
                 let quart_z = min_quart_z + z as i32;
-                let pos = Vector2::new(quart_x >> 2, quart_z >> 2);
-                let neighbour = if pos == own_pos {
-                    None
-                } else {
-                    loaded_chunks.get(&pos).map(|entry| entry.value().clone())
-                };
-                let (source, source_x, source_z) = neighbour.as_deref().map_or_else(
-                    || {
-                        (
-                            chunk,
-                            quart_x.clamp(chunk_min_quart_x, chunk_min_quart_x + 3),
-                            quart_z.clamp(chunk_min_quart_z, chunk_min_quart_z + 3),
-                        )
-                    },
-                    |neighbour| (neighbour, quart_x, quart_z),
-                );
-
-                let sections = source
-                    .section
-                    .biome_sections
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let source_min_quart_y = source.section.min_y >> 2;
-                let source_max_rel_y = (sections.len() * QUART_PER_SECTION).max(1) as i32 - 1;
                 for y in 0..y_size {
                     let index = Self::index(x, y, z, y_size);
                     let quart_y = min_quart_y + y as i32;
-                    let rel_y = (quart_y - source_min_quart_y).clamp(0, source_max_rel_y);
-                    noise_biomes[index] =
-                        sections.get((rel_y >> 2) as usize).map_or(0, |section| {
-                            section.get(
-                                (source_x & 3) as usize,
-                                (rel_y & 3) as usize,
-                                (source_z & 3) as usize,
-                            )
-                        });
+                    noise_biomes[index] = biome(quart_x, quart_y, quart_z);
                     fiddle[index] = corner_offset(biome_zoom_seed, quart_x, quart_y, quart_z);
                 }
             }
