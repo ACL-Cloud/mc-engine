@@ -1827,6 +1827,15 @@ impl Player {
         crate::world::chunker::update_position(self);
     }
 
+    /// The client knows its new world: its chunks may be sent.
+    pub(crate) fn resume_chunks_after_respawn(&self) {
+        self.chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .release_after_respawn();
+    }
+
+    /// Follow with the respawn packet, then [`Self::resume_chunks_after_respawn`].
     pub fn change_world_chunks(
         &self,
         old_level: &Arc<pumpkin_world::level::Level>,
@@ -1836,12 +1845,12 @@ impl Player {
         if let Ok(mut listener) = self.chunk_listener.lock() {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
         }
-        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        self.chunk_send_epoch.fetch_add(1, Ordering::AcqRel);
         let mut sender = self
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sender.reset();
+        sender.reset_for_world_change();
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
     }
@@ -3825,9 +3834,11 @@ impl Player {
             }
         }
 
+        // The epoch before the world: a change of world in between then refuses this batch, whose
+        // chunks the client would read as chunks of its new world.
+        let epoch = self.chunk_send_epoch.load(Ordering::Acquire);
         let world = self.world();
         let player_chunk = self.get_entity().chunk_pos.load();
-        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let version = match self.client.as_ref() {
             ClientPlatform::Java(java_client) => java_client.version.load(),
             ClientPlatform::Bedrock(_) => JavaMinecraftVersion::V_1_20_2,
@@ -3857,10 +3868,10 @@ impl Player {
                         &batch,
                         &world.encoded_chunk_cache,
                     );
-                    let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
+                            let current_epoch = self.chunk_send_epoch.load(Ordering::Acquire);
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
@@ -5982,11 +5993,12 @@ impl Player {
                 new_world.update_sleeping_player_list();
                 self.unload_watched_chunks(&current_world).await;
 
+                // Before the epoch changes: a chunk batch of the new epoch must be of the new world.
+                self.living_entity.entity.set_world(new_world.clone());
                 self.change_world_chunks(&current_world.level, &new_world);
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
-                self.living_entity.entity.set_world(new_world.clone());
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6053,6 +6065,7 @@ impl Player {
 
                     ClientPlatform::SimulatedPlayer(_) => {}
                 }
+                self.resume_chunks_after_respawn();
 
                 self.send_permission_lvl_update();
 
