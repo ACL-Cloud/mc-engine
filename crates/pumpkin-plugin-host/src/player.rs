@@ -3327,7 +3327,7 @@ impl JavaPlayer {
     /// Handles a serverbound packet as if the client had sent it, without asking plugins again.
     pub fn receive_raw_packet(&self, packet_id: i32, payload: &[u8]) -> HostResult<()> {
         self.0.client.java().ok_or("Not a java player")?;
-        self.0.answered_packets.push(RawPacket {
+        self.0.inbound_packets.push(RawPacket {
             id: packet_id,
             payload: Bytes::copy_from_slice(payload),
         });

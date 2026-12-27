@@ -381,6 +381,35 @@ impl JavaClient {
         Ok(Some(packet))
     }
 
+    /// Shows a packet to plugins as it arrives, then leaves it to the tick. Plugins answer from
+    /// here and not from the tick, which would wait for them once per packet.
+    async fn queue_play_packet(
+        &self,
+        player: &Arc<Player>,
+        server: &Arc<Server>,
+        mut packet: RawPacket,
+    ) {
+        if server
+            .plugin_manager
+            .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>()
+        {
+            let event = crate::plugin::server::packet::PacketReceivedEvent::new(
+                player.clone(),
+                packet.id,
+                packet.payload,
+            );
+            let event = server.plugin_manager.fire(server, event).await;
+            if event.cancelled {
+                return;
+            }
+            packet = RawPacket {
+                id: event.packet_id,
+                payload: event.payload,
+            };
+        }
+        player.inbound_packets.push(packet);
+    }
+
     pub async fn progress_player_packets(&self, player: &Arc<Player>, server: &Arc<Server>) {
         self.progress_with_spawn(player, server, std::future::ready(true))
             .await;
@@ -439,7 +468,7 @@ impl JavaClient {
                         self.last_packet_time.store(Instant::now());
                     }
                     for packet in std::mem::take(&mut buffered) {
-                        player.inbound_packets.push(packet);
+                        self.queue_play_packet(player, server, packet).await;
                     }
                 }
                 () = self.close_token.cancelled() => break None,
@@ -460,7 +489,7 @@ impl JavaClient {
                         }
                         buffered.push(packet);
                     } else {
-                        player.inbound_packets.push(packet);
+                        self.queue_play_packet(player, server, packet).await;
                     }
                 }
             }
@@ -1204,31 +1233,12 @@ impl JavaClient {
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
-        observe: bool,
     ) -> Result<(), Box<dyn PumpkinError>> {
         // The multiversion plugin has converted older clients' packets to 26.3 by now.
         let version = CURRENT_MC_VERSION;
 
-        let event_payload;
-        let (packet_id, mut payload) = if observe
-            && server
-                .plugin_manager
-                .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>()
-        {
-            let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
-                player.clone(),
-                packet.id,
-                packet.payload.clone(),
-            );
-            event = server.plugin_manager.fire_blocking(server, event);
-            if event.cancelled {
-                return Ok(());
-            }
-            event_payload = event.payload;
-            (event.packet_id, &event_payload[..])
-        } else {
-            (packet.id, &packet.payload[..])
-        };
+        let packet_id = packet.id;
+        let mut payload = &packet.payload[..];
 
         match packet_id {
             id if id == SConfirmTeleport::to_id(version) => {

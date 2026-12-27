@@ -864,9 +864,6 @@ pub struct Player {
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
-    /// Packets plugins sent in place of the client, handled before its own and without asking
-    /// plugins again.
-    pub answered_packets: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
 }
 
@@ -1219,7 +1216,6 @@ impl Player {
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
-            answered_packets: SegQueue::new(),
         }
     }
 
@@ -3532,7 +3528,7 @@ impl Player {
             self.send_block_change_ack(client);
         }
 
-        if self.inbound_packets.is_empty() && self.answered_packets.is_empty() {
+        if self.inbound_packets.is_empty() {
             return;
         }
 
@@ -3548,21 +3544,14 @@ impl Player {
 
         let mut count = 0;
 
-        loop {
-            let answered = self.answered_packets.pop();
-            let observe = answered.is_none();
-            let Some(mut packet) = answered.or_else(|| self.inbound_packets.pop()) else {
-                break;
-            };
+        while let Some(mut packet) = self.inbound_packets.pop() {
             if self.client.closed() {
                 break;
             }
 
             match self.client.as_ref() {
                 ClientPlatform::Java(client) => {
-                    let handled =
-                        client.handle_play_packet(&player_arc, &server_arc, &packet, observe);
-                    if let Err(e) = handled {
+                    if let Err(e) = client.handle_play_packet(&player_arc, &server_arc, &packet) {
                         if e.is_kick() {
                             if let Some(kick_reason) = e.client_kick_reason() {
                                 client.try_kick(&TextComponent::text(kick_reason));
