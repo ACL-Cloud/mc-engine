@@ -22,6 +22,12 @@ struct MsgExecutor;
 
 impl CommandExecutor for MsgExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        if let Some(player) = context.source.player_or_none()
+            && super::refuse_if_muted(context.source.server(), player)
+        {
+            return Ok(0);
+        }
+
         let targets = EntityArgumentType::get_players(context, "targets")?;
         let msg = StringArgumentType::get(context, "message")?;
 

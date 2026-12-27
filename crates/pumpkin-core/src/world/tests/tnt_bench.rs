@@ -32,15 +32,7 @@ pub(super) fn test_server() -> TestServer {
     let mut advanced_config = AdvancedConfiguration::default();
     advanced_config.networking.bedrock.online_mode = false;
     advanced_config.networking.bedrock.authentication.enabled = false;
-    let vanilla_data = crate::data::VanillaData {
-        banned_ip_list: std::sync::RwLock::new(crate::data::banned_ip::BannedIpList::default()),
-        banned_player_list: std::sync::RwLock::new(
-            crate::data::banned_player::BannedPlayerList::default(),
-        ),
-        operator_config: std::sync::RwLock::new(crate::data::op::OperatorConfig::default()),
-        user_cache: std::sync::RwLock::new(crate::data::usercache::UserCache::default()),
-        whitelist_config: std::sync::RwLock::new(crate::data::whitelist::WhitelistConfig::default()),
-    };
+    let vanilla_data = crate::data::VanillaData::default();
     let telemetry_config = TelemetryConfig {
         enabled: false,
         ..TelemetryConfig::default()

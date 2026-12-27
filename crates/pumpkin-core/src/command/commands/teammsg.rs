@@ -25,6 +25,12 @@ struct TeamMsgCommandExecutor;
 
 impl CommandExecutor for TeamMsgCommandExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        if let Some(player) = context.source.player_or_none()
+            && super::refuse_if_muted(context.source.server(), player)
+        {
+            return Ok(0);
+        }
+
         let entity = context.source.entity_or_err()?;
         let team = entity
             .get_shared_team()

@@ -18,6 +18,12 @@ struct MeExecutor;
 
 impl CommandExecutor for MeExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        if let Some(player) = context.source.player_or_none()
+            && super::refuse_if_muted(context.source.server(), player)
+        {
+            return Ok(0);
+        }
+
         let msg = StringArgumentType::get(context, "action")?;
         let sender = &context.source;
         let server = sender.server();

@@ -36,7 +36,9 @@ impl JavaClient {
             return;
         }
 
-        if player.check_chat_spam(server, crate::entity::player::SpamType::Chat) {
+        if player.check_chat_spam(server, crate::entity::player::SpamType::Chat)
+            || crate::command::commands::refuse_if_muted(server, player)
+        {
             return;
         }
 

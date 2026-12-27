@@ -269,13 +269,7 @@ fn test_server(loader: Arc<TestLoader>) -> TestServer {
         allow_end: false,
         ..Default::default()
     };
-    let vanilla_data = crate::data::VanillaData {
-        banned_ip_list: SyncRwLock::default(),
-        banned_player_list: SyncRwLock::default(),
-        operator_config: SyncRwLock::default(),
-        user_cache: SyncRwLock::default(),
-        whitelist_config: SyncRwLock::default(),
-    };
+    let vanilla_data = crate::data::VanillaData::default();
     let mut advanced = pumpkin_config::AdvancedConfiguration::default();
     // Plugin lifecycle tests do not need to fetch Bedrock authentication keys.
     advanced.networking.bedrock.online_mode = false;
