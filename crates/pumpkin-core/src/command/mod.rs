@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fmt;
+use std::io::Write;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,7 +155,10 @@ impl CommandSender {
     pub fn send_message(&self, text: TextComponent) {
         match self {
             #[allow(clippy::print_stdout)]
-            Self::Console => println!("{}", text.to_pretty_console()),
+            Self::Console => {
+                // `println!` panics when the output is a full disk or a closed pipe.
+                let _ = writeln!(std::io::stdout(), "{}", text.to_pretty_console());
+            }
             Self::Player(c) => c.send_system_message(&text),
             Self::CommandBlock(block_entity, world, open) => {
                 if !open.load(Ordering::Acquire) {

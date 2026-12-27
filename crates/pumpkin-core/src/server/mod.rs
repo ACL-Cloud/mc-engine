@@ -142,6 +142,7 @@ pub struct Server {
     /// Held from the loaded-world check until the new world is published.
     world_creation: std::sync::Mutex<()>,
     metadata_save: std::sync::Mutex<()>,
+    autosaving: AtomicBool,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -424,6 +425,7 @@ impl Server {
             worlds: ArcSwap::from_pointee(vec![]),
             world_creation: std::sync::Mutex::default(),
             metadata_save: std::sync::Mutex::default(),
+            autosaving: AtomicBool::new(false),
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -1001,7 +1003,9 @@ impl Server {
         world_to_unload.close_storage().await;
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
-        world_to_unload.level.flush_all_regions().await;
+        if let Err(err) = world_to_unload.level.flush_all_regions().await {
+            error!("Failed to write the regions of {name}: {err}");
+        }
         if !Arc::ptr_eq(&world_to_unload.level_info, &self.level_info)
             && let Err(err) = self.save_world_spawn(&world_to_unload)
         {
@@ -1110,6 +1114,22 @@ impl Server {
         DatapackManager::is_feature_enabled(self, feature)
     }
 
+    /// Runs the periodic save in the background, unless the last one is still running.
+    pub(crate) fn autosave(self: &Arc<Self>) {
+        if self.autosaving.swap(true, Ordering::AcqRel) {
+            warn!("Skipped an autosave: the previous one is still running");
+            return;
+        }
+        let server = self.clone();
+        self.spawn_task(async move {
+            if let Err(err) = server.save_all().await {
+                error!("Failed to autosave: {err}");
+            }
+            server.autosaving.store(false, Ordering::Release);
+        });
+    }
+
+    /// Saves everything and returns once it is on disk.
     pub async fn save_all(&self) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
 

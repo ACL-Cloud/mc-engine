@@ -8,10 +8,10 @@ use tracing::error;
 
 use pumpkin_nbt::{
     compound::NbtCompound,
-    nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag},
+    nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag_to_bytes},
     tag::NbtTag,
 };
-use pumpkin_util::{Difficulty, world_seed::Seed};
+use pumpkin_util::{Difficulty, fs::write_atomic, world_seed::Seed};
 use serde::{Deserialize, Serialize};
 
 use crate::world_info::{
@@ -512,26 +512,15 @@ pub(super) fn replace_compound(
     root: NbtCompound,
     backup: Option<&Path>,
 ) -> Result<(), WorldInfoError> {
-    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let file = File::create_new(&temp)?;
-    let result = (|| {
-        let mut writer = std::io::BufWriter::new(file);
-        write_gzip_compound_tag(root, &mut writer)
-            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-        std::io::Write::flush(&mut writer)?;
-        drop(writer);
-        if let Some(backup) = backup
-            && path.try_exists()?
-        {
-            fs::copy(path, backup)?;
-        }
-        fs::rename(&temp, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
+    let bytes = write_gzip_compound_tag_to_bytes(root)
+        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+    if let Some(backup) = backup
+        && path.try_exists()?
+    {
+        write_atomic(backup, &fs::read(path)?)?;
     }
-    result
+    write_atomic(path, &bytes)?;
+    Ok(())
 }
 
 impl AnvilLevelInfo {

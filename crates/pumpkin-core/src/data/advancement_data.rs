@@ -1,6 +1,7 @@
 use crate::entity::player::Player;
 use crate::entity::player::advancement::{AdvancementDataError, PlayerAdvancement};
 use pumpkin_data::Advancement;
+use pumpkin_util::fs::write_atomic;
 use pumpkin_util::identifier::Identifier;
 use std::fs::create_dir_all;
 use std::path::PathBuf;
@@ -74,16 +75,15 @@ impl AdvancementManager {
             return Ok(());
         }
 
-        if let Err(e) = tokio::fs::create_dir_all(&self.advancement_path).await {
-            error!("Failed to create player advancement directory : {e}");
-            return Err(AdvancementDataError::Io(e));
-        }
-        for (path, json) in to_write {
-            tokio::fs::write(&path, json)
-                .await
-                .map_err(AdvancementDataError::Io)?;
-        }
-        Ok(())
+        tokio::task::spawn_blocking(move || {
+            to_write
+                .iter()
+                .try_for_each(|(path, json)| write_atomic(path, json.as_bytes()))
+        })
+        .await
+        .map_err(std::io::Error::other)
+        .flatten()
+        .map_err(AdvancementDataError::Io)
     }
 
     /// Saves the advancements of a specific player.

@@ -4,7 +4,7 @@ use crate::lighting::DynamicLightEngine;
 use crate::world_info::{Generator, data_files::read_world_gen_settings};
 use crate::{
     chunk::{
-        ChunkData, ChunkEntityData, ChunkReadingError,
+        ChunkData, ChunkEntityData, ChunkReadingError, ChunkWritingError,
         io::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
@@ -50,6 +50,9 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::task::TaskTracker;
+
+/// How long a save may wait for the chunk scheduler or writer before it counts as failed.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub type SyncChunk = Arc<ChunkData>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
@@ -134,6 +137,10 @@ pub struct Level {
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
     pub should_unload: AtomicBool,
+    /// How many saves `save_and_sync` asked for.
+    save_requests: AtomicU64,
+    /// The last of `save_requests` whose chunks were all handed to the writer.
+    saves_queued: tokio::sync::watch::Sender<u64>,
     /// Whether periodic autosaving is enabled. Toggled by `/save-off` and `/save-on`;
     /// a manual `/save-all` still saves while this is `false`.
     pub save_enabled: AtomicBool,
@@ -469,6 +476,8 @@ impl Level {
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
             should_unload: AtomicBool::new(false),
+            save_requests: AtomicU64::new(0),
+            saves_queued: tokio::sync::watch::Sender::new(0),
             save_enabled: AtomicBool::new(true),
             autosave_ticks: level_config.autosave_ticks,
             pending_entity_generations,
@@ -617,16 +626,79 @@ impl Level {
 
         self.write_entity_chunks(chunks_to_write).await;
 
-        self.flush_all_regions().await;
+        if let Err(err) = self.flush_all_regions().await {
+            error!("Failed to write the regions of {world_id}: {err}");
+        }
+    }
+
+    /// Every request up to this one is covered by a save the scheduler starts now.
+    pub(crate) fn save_request(&self) -> u64 {
+        self.save_requests.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn save_queued(&self, request: u64) {
+        self.saves_queued.send_replace(request);
+    }
+
+    /// Saves every changed chunk and returns once all of them are on disk, so a power cut after
+    /// it loses nothing changed before it.
+    pub async fn save_and_sync(&self) -> Result<(), ChunkWritingError> {
+        let timed_out = |what: &str| {
+            ChunkWritingError::IoError(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("timed out waiting for {what}"),
+            ))
+        };
+        if !self.shut_down_chunk_system.load(Ordering::SeqCst) {
+            let request = self.save_requests.fetch_add(1, Ordering::SeqCst) + 1;
+            self.should_save.store(true, Ordering::SeqCst);
+            self.level_channel.notify();
+            let mut queued = self.saves_queued.subscribe();
+            timeout(SAVE_TIMEOUT, queued.wait_for(|queued| *queued >= request))
+                .await
+                .map_err(|_| timed_out("the chunk scheduler"))?
+                .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err)))?;
+        }
+        timeout(SAVE_TIMEOUT, self.chunk_writes_done())
+            .await
+            .map_err(|_| timed_out("the chunk writer"))?;
+        self.flush_all_regions().await
+    }
+
+    /// Waits for the chunks that are with the writer now. Chunks queued later do not matter.
+    async fn chunk_writes_done(&self) {
+        let (writing, released) = &*self.io_lock;
+        let mut waiting: Vec<_> = writing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
+        loop {
+            let released = released.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            {
+                let writing = writing
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                waiting.retain(|pos| writing.contains_key(pos));
+            }
+            if waiting.is_empty() {
+                return;
+            }
+            released.await;
+        }
     }
 
     /// Syncs block and entity region files and closes those with no pending I/O.
-    pub async fn flush_all_regions(&self) {
+    pub async fn flush_all_regions(&self) -> Result<(), ChunkWritingError> {
         let world_id = self.level_folder.root_folder.display();
         info!("Flushing chunk data to disk for {}...", world_id);
-        self.chunk_saver.flush_all().await;
+        let chunks = self.chunk_saver.flush_all().await;
         info!("Flushing entity data to disk for {}...", world_id);
-        self.entity_saver.flush_all().await;
+        let entities = self.entity_saver.flush_all().await;
+        chunks.and(entities)
     }
 
     /// Writes region files whose saved chunks have waited long enough.
@@ -1931,6 +2003,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_synced_save_waits_for_the_chunks_with_the_writer() {
+        let folder = TempDir::new().unwrap();
+        let level = tick_test_level(&folder, &[]);
+        let pos = Vector2::new(3, 4);
+        level.io_lock.0.lock().unwrap().insert(pos, 1);
+        let saving = level.clone();
+        let mut save = tokio::spawn(async move { saving.save_and_sync().await });
+        assert!(
+            timeout(Duration::from_millis(300), &mut save)
+                .await
+                .is_err()
+        );
+        level.io_lock.0.lock().unwrap().clear();
+        level.io_lock.1.notify_waiters();
+        timeout(Duration::from_secs(10), save)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn tick_limit_keeps_overflow_scheduled_across_chunks() {
         use crate::tick::TickPriority;
         let folder = TempDir::new().unwrap();
@@ -2278,7 +2373,7 @@ mod tests {
         saved.set_block_absolute_y(0, 64, 0, marker);
         saved.mark_dirty(true);
         level.write_chunks(vec![(pos, saved)]).await;
-        level.chunk_saver.flush_all().await;
+        level.chunk_saver.flush_all().await.unwrap();
 
         custom::register(old_id, "pumpkin_test:late_pump_reused_id");
         let chunk = level.try_get_or_fetch_chunk(pos, Arc::clone);

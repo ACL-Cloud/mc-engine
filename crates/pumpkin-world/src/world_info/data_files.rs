@@ -1,15 +1,16 @@
 use std::{
     fs::{self, File},
-    io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write},
+    io::{Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry, GameRuleValue};
 use pumpkin_nbt::{
     Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava,
-    nbt_compress::read_gzip_compound_tag, tag::NbtTag,
+    nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag_to_bytes},
+    tag::NbtTag,
 };
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::{fs::write_atomic, math::vector2::Vector2};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -335,7 +336,6 @@ pub fn write_forced_chunks(
 ) -> Result<(), WorldInfoError> {
     let directory = ensure_minecraft_data_dir(dimension_folder)?;
     let path = directory.join(CHUNK_TICKETS_FILE);
-    let temporary = directory.join("chunk_tickets.dat.tmp");
     let existing = read_ticket_storage(&path)?;
     let is_new = existing.is_none();
     let mut root = existing.unwrap_or_else(|| {
@@ -368,15 +368,7 @@ pub fn write_forced_chunks(
     data.put_list("tickets", tickets);
     root.put_compound("data", data);
 
-    let file = File::create(&temporary)?;
-    let mut writer = BufWriter::new(file);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    drop(writer);
-    fs::rename(temporary, path)?;
-    Ok(())
+    write_compound(&path, root)
 }
 
 #[must_use]
@@ -1319,30 +1311,18 @@ pub fn write_saved_data(
 ) -> Result<(), WorldInfoError> {
     let directory = ensure_minecraft_data_dir(dimension_folder)?;
     let path = directory.join(name);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = directory.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
-
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
     root.put_compound("data", inner);
 
-    let write_result = (|| -> Result<(), WorldInfoError> {
-        let file = File::create(&temporary)?;
-        let mut writer = BufWriter::new(file);
-        pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
-            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-        writer.flush()?;
-        writer.get_ref().sync_all()?;
-        drop(writer);
-        fs::rename(&temporary, &path)?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    write_result
+    write_compound(&path, root)
+}
+
+fn write_compound(path: &Path, root: NbtCompound) -> Result<(), WorldInfoError> {
+    let bytes = write_gzip_compound_tag_to_bytes(root)
+        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+    write_atomic(path, &bytes)?;
+    Ok(())
 }
 
 #[cfg(test)]

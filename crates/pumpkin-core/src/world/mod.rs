@@ -417,6 +417,7 @@ pub struct World {
     /// Serializes `save_dimension_data` snapshot capture and disk replacement so concurrent saves
     /// cannot rename an older snapshot over a newer one.
     dimension_data_save_lock: tokio::sync::Mutex<()>,
+    poi_save: tokio::sync::Mutex<()>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -548,6 +549,11 @@ impl World {
         // TODO
         let generation_settings = NoiseSettings::from_dimension(&dimension);
         let level_time = LevelTime::for_dimension(&dimension, &level_info.load());
+        let weather = if dimension == Dimension::OVERWORLD {
+            Weather::resume(&level_info.load().weather)
+        } else {
+            Weather::new()
+        };
 
         // POI regions are loaded from disk when queried.
         let folder = &level.level_folder;
@@ -597,7 +603,7 @@ impl World {
             )),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
-            weather: std::sync::Mutex::new(Weather::new()),
+            weather: std::sync::Mutex::new(weather),
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             scoreboard_save: std::sync::Mutex::default(),
             block_registry,
@@ -622,6 +628,7 @@ impl World {
             raids: std::sync::Mutex::new(raids),
             raids_tick_lock: std::sync::Mutex::new(()),
             dimension_data_save_lock: tokio::sync::Mutex::new(()),
+            poi_save: tokio::sync::Mutex::new(()),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -2239,6 +2246,15 @@ impl World {
         }
     }
 
+    /// The server, when this is its first world: that one runs the autosave of them all.
+    fn autosaving_server(self: &Arc<Self>) -> Option<Arc<Server>> {
+        let server = self.server.upgrade()?;
+        let worlds = server.worlds.load();
+        let is_first = worlds.first().is_some_and(|world| Arc::ptr_eq(world, self));
+        drop(worlds);
+        is_first.then_some(server)
+    }
+
     pub fn tick_environment(self: &Arc<Self>) {
         let time_of_day = {
             let mut level_time = self
@@ -2279,17 +2295,12 @@ impl World {
             }
             if self.level.autosave_ticks > 0 && self.level.save_enabled.load(Relaxed) {
                 let autosave = self.level.autosave_ticks as i64;
-                if autosave > 0 && level_time.world_age % autosave == 0 {
-                    self.level.should_save.store(true, Relaxed);
-                    self.level.level_channel.notify();
-                    if self.dragon_fight.is_some() {
-                        let world = self.clone();
-                        self.level.spawn_task(async move {
-                            if let Err(error) = world.save_dimension_data(false).await {
-                                error!("Failed to autosave dimension: {error}");
-                            }
-                        });
-                    }
+                // One save covers every world, along with players, maps and level.dat.
+                if autosave > 0
+                    && level_time.world_age % autosave == 0
+                    && let Some(server) = self.autosaving_server()
+                {
+                    server.autosave();
                 }
             }
             level_time.time_of_day
@@ -7075,6 +7086,26 @@ impl World {
         .map_err(|err| format!("Dimension save task failed: {err}"))?
     }
 
+    async fn save_poi(&self) -> std::io::Result<()> {
+        // A second save must not put older regions over newer ones.
+        let _save = self.poi_save.lock().await;
+        let poi = || {
+            self.portal_poi
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let unsaved = poi().take_unsaved()?;
+        let (unsaved, result) = tokio::task::spawn_blocking(move || {
+            let result = unsaved.write();
+            (unsaved, result)
+        })
+        .await?;
+        if result.is_err() {
+            poi().keep_unsaved(&unsaved);
+        }
+        result
+    }
+
     pub async fn save(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
         let result = self.save_dimension_data(true).await;
@@ -7088,11 +7119,10 @@ impl World {
             self.save_block_entities(chunk_pos);
         }
 
-        if let Ok(mut portal_poi) = self.portal_poi.try_lock()
-            && let Err(error) = portal_poi.save_all()
-        {
-            error!("Failed to save POI: {error}");
-        }
+        let poi_result = self
+            .save_poi()
+            .await
+            .map_err(|error| format!("Failed to save POI: {error}"));
 
         let custom_result = {
             let custom_data = self
@@ -7111,22 +7141,25 @@ impl World {
                     .try_write()
                     .map_err(|e| format!("Failed to serialize world custom data: {e}"))
                     .and_then(|bytes| {
-                        std::fs::write(custom_data_path, bytes)
+                        pumpkin_util::fs::write_atomic(&custom_data_path, &bytes)
                             .map_err(|e| format!("Failed to save world custom data: {e}"))
                     })
             }
         };
 
-        self.level
-            .should_save
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.level.level_channel.notify();
+        let chunk_result = self
+            .level
+            .save_and_sync()
+            .await
+            .map_err(|err| format!("Failed to save chunks: {err}"));
 
         if let Err(err) = &custom_result {
             error!("{err}");
         }
         result?;
         custom_result?;
+        poi_result?;
+        chunk_result?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
         );

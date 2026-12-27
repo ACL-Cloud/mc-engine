@@ -2,6 +2,7 @@ use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
 use std::{env, fs};
 
+use pumpkin_util::fs::write_atomic;
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -76,7 +77,7 @@ impl UserCache {
             return;
         };
 
-        if let Err(error) = fs::write(path, content) {
+        if let Err(error) = write_atomic(&path, content.as_bytes()) {
             warn!("Failed to save user cache: {error}");
         }
     }

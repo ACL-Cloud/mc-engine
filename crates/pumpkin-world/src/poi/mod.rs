@@ -1,5 +1,5 @@
 use rustc_hash::FxHashMap;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
@@ -8,6 +8,7 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_data::tag::{PointOfInterestType, Taggable};
+use pumpkin_util::fs::write_atomic;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::seq::SliceRandom;
@@ -281,19 +282,10 @@ impl PoiRegion {
         })
     }
 
-    pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
-        if !self.dirty {
-            return Ok(());
-        }
-
+    /// The region file, or `None` when the region is empty and needs no file.
+    fn encode(&self) -> std::io::Result<Option<Vec<u8>>> {
         if self.sections.values().all(FxHashMap::is_empty) {
-            // Don't save empty regions, delete the file if it exists
-            if path.exists() {
-                std::fs::remove_file(path)?;
-            }
-            self.dirty = false;
-            self.dirty_chunks.clear();
-            return Ok(());
+            return Ok(None);
         }
 
         // Build all chunk data
@@ -350,30 +342,17 @@ impl PoiRegion {
         }
 
         // Write file
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let mut file = std::fs::File::create(path)?;
-
-        // Write location table
+        let mut bytes = Vec::with_capacity(current_sector as usize * SECTOR_SIZE);
         for loc in &location_table {
-            file.write_all(&loc.to_be_bytes())?;
+            bytes.extend_from_slice(&loc.to_be_bytes());
         }
-
-        // Write timestamp table
         for ts in &timestamp_table {
-            file.write_all(&ts.to_be_bytes())?;
+            bytes.extend_from_slice(&ts.to_be_bytes());
         }
-
-        // Write chunk data
         for data in &sector_data {
-            file.write_all(data)?;
+            bytes.extend_from_slice(data);
         }
-
-        self.dirty = false;
-        self.dirty_chunks.clear();
-        Ok(())
+        Ok(Some(bytes))
     }
 
     pub fn load(path: &Path) -> std::io::Result<Self> {
@@ -517,6 +496,28 @@ fn sections_at_distance(section: SectionPos, distance: i32) -> Vec<SectionPos> {
         }
     }
     result
+}
+
+/// Changed regions with their file content, `None` for a file to remove.
+#[must_use]
+pub struct UnsavedPoi(Vec<((i32, i32), PathBuf, Option<Vec<u8>>)>);
+
+impl UnsavedPoi {
+    pub fn write(&self) -> std::io::Result<()> {
+        for (_, path, content) in &self.0 {
+            match content {
+                Some(bytes) => write_atomic(path, bytes)?,
+                None => match std::fs::remove_file(path) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+                    _ => {}
+                },
+            }
+        }
+        if !self.0.is_empty() {
+            info!("Saved {} POI region(s)", self.0.len());
+        }
+        Ok(())
+    }
 }
 
 /// Region-based POI storage using MCA format
@@ -967,21 +968,36 @@ impl PoiStorage {
     }
 
     pub fn save_all(&mut self) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.folder)?;
+        let unsaved = self.take_unsaved()?;
+        unsaved.write().inspect_err(|_| self.keep_unsaved(&unsaved))
+    }
 
-        let mut saved = 0;
-        for ((rx, rz), region) in &mut self.regions {
+    /// Encodes the changed regions, so the caller can write them without holding the storage.
+    pub fn take_unsaved(&mut self) -> std::io::Result<UnsavedPoi> {
+        let mut files = Vec::new();
+        for (&region_pos, region) in &self.regions {
             if region.is_dirty() {
+                let (rx, rz) = region_pos;
                 let path = self.folder.join(format!("r.{rx}.{rz}.mca"));
-                region.save(&path)?;
-                saved += 1;
+                files.push((region_pos, path, region.encode()?));
             }
         }
-
-        if saved > 0 {
-            info!("Saved {saved} POI region(s)");
+        for (region_pos, ..) in &files {
+            if let Some(region) = self.regions.get_mut(region_pos) {
+                region.dirty = false;
+                region.dirty_chunks.clear();
+            }
         }
-        Ok(())
+        Ok(UnsavedPoi(files))
+    }
+
+    /// Queues regions for the next save after `UnsavedPoi::write` failed.
+    pub fn keep_unsaved(&mut self, unsaved: &UnsavedPoi) {
+        for (region_pos, ..) in &unsaved.0 {
+            if let Some(region) = self.regions.get_mut(region_pos) {
+                region.dirty = true;
+            }
+        }
     }
 
     /// Get count of loaded regions
