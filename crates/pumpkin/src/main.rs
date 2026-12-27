@@ -89,10 +89,20 @@ fn disable_huge_pages() {
     let _ = unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) };
 }
 
+/// Every exit goes through it, so the last lines of the log are never lost.
+#[cfg(target_os = "linux")]
+extern "C" fn flush_log() {
+    pumpkin_core::log_writer::flush();
+}
+
 fn initialize_runtime() {
     let _ = MAIN_THREAD.set(thread::current().id());
     #[cfg(target_os = "linux")]
-    disable_huge_pages();
+    {
+        disable_huge_pages();
+        // SAFETY: The handler is a plain function without arguments that does not unwind.
+        let _ = unsafe { libc::atexit(flush_log) };
+    }
 
     // reqwest uses `rustls-no-provider`, so install AWS-LC before creating clients.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();

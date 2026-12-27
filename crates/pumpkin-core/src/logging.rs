@@ -20,6 +20,7 @@ use tracing_subscriber::filter::LevelFilter;
 
 use crate::command::CommandSender;
 use crate::command::string_reader::StringReader;
+use crate::log_writer::LogWriter;
 use crate::server::Server;
 
 #[macro_export]
@@ -140,16 +141,15 @@ impl Write for ConsoleWriter {
     }
 }
 
-struct GzipRollingLoggerData {
-    pub current_day_of_month: u8,
-    pub last_rotate_time: time::OffsetDateTime,
-    pub file: BufWriter<File>,
+struct RollingFile {
+    current_day_of_month: u8,
+    file: BufWriter<File>,
     latest_filename: String,
 }
 
 pub struct GzipRollingLogger {
     log_level: LevelFilter,
-    data: std::sync::Mutex<GzipRollingLoggerData>,
+    file: LogWriter,
 }
 
 impl GzipRollingLogger {
@@ -188,12 +188,14 @@ impl GzipRollingLogger {
 
         Ok(Self {
             log_level,
-            data: std::sync::Mutex::new(GzipRollingLoggerData {
-                current_day_of_month: now.day(),
-                last_rotate_time: now,
-                latest_filename: filename,
-                file,
-            }),
+            file: LogWriter::new(
+                "Log-File",
+                RollingFile {
+                    current_day_of_month: now.day(),
+                    latest_filename: filename,
+                    file,
+                },
+            )?,
         })
     }
 
@@ -245,21 +247,18 @@ impl GzipRollingLogger {
         )
         .into())
     }
+}
 
-    fn rotate_log(&self) -> Result<(), Box<dyn std::error::Error>> {
+impl RollingFile {
+    fn rotate(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let now = time::OffsetDateTime::now_utc();
-        let mut data = self
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        let new_gz_path = Self::new_filename(true)?;
-        let latest_path = PathBuf::from(LOG_DIR).join(&data.latest_filename);
+        let new_gz_path = GzipRollingLogger::new_filename(true)?;
+        let latest_path = PathBuf::from(LOG_DIR).join(&self.latest_filename);
 
         // Flush and drop the current file
-        data.file.flush()?;
+        self.file.flush()?;
         drop(std::mem::replace(
-            &mut data.file,
+            &mut self.file,
             BufWriter::new(File::create("/dev/null")?),
         ));
 
@@ -271,9 +270,24 @@ impl GzipRollingLogger {
         io::copy(&mut file, &mut encoder)?;
         encoder.finish()?;
 
-        data.current_day_of_month = now.day();
-        data.last_rotate_time = now;
-        data.file = BufWriter::new(File::create(&latest_path)?);
+        self.current_day_of_month = now.day();
+        self.file = BufWriter::new(File::create(&latest_path)?);
+        Ok(())
+    }
+}
+
+impl Write for RollingFile {
+    fn write(&mut self, lines: &[u8]) -> io::Result<usize> {
+        self.file.write(lines)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()?;
+        if self.current_day_of_month != OffsetDateTime::now_utc().day()
+            && let Err(e) = self.rotate()
+        {
+            eprintln!("Failed to rotate log: {e}");
+        }
         Ok(())
     }
 }
@@ -325,28 +339,13 @@ where
             return;
         }
 
-        let now = time::OffsetDateTime::now_utc();
-
-        if let Ok(mut data) = self.data.lock() {
-            // Format the event
-            let mut visitor = StringVisitor::default();
-            event.record(&mut visitor);
-            let message = visitor.0;
-
-            let clean_message = sanitize_log_message(&message);
-
-            // Write to file
-            let _ = writeln!(data.file, "[{level}] {clean_message}");
-            let _ = data.file.flush();
-
-            // Check if we need to rotate
-            if data.current_day_of_month != now.day() {
-                drop(data);
-                if let Err(e) = self.rotate_log() {
-                    eprintln!("Failed to rotate log: {e}");
-                }
-            }
-        }
+        let mut visitor = StringVisitor::default();
+        event.record(&mut visitor);
+        let message = sanitize_log_message(&visitor.0);
+        let _ = self
+            .file
+            .clone()
+            .write_all(format!("[{level}] {message}\n").as_bytes());
     }
 }
 

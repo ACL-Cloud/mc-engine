@@ -9,6 +9,7 @@ extern crate pumpkin_macros;
 
 use crate::crash::CrashReport;
 use crate::data::VanillaData;
+use crate::log_writer::LogWriter;
 use crate::logging::{
     ConsoleWriter, GzipRollingLogger, PumpkinCommandCompleter, ReadlineLogWrapper,
 };
@@ -59,6 +60,7 @@ pub mod enchantment;
 pub mod entity;
 pub mod error;
 pub mod item;
+pub mod log_writer;
 pub mod logging;
 pub mod net;
 pub mod plugin;
@@ -156,9 +158,16 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             (ConsoleWriter::new(None), None)
         };
 
+        let console = match LogWriter::new("Log-Console", logger) {
+            Ok(console) => console,
+            Err(error) => {
+                eprintln!("Unable to start the log thread: {error}");
+                exit(1);
+            }
+        };
         let console_filter = filter_fn(|metadata| metadata.target() != FILE_ONLY_TARGET);
         let fmt_layer = fmt::layer()
-            .with_writer(std::sync::Mutex::new(logger))
+            .with_writer(move || console.clone())
             // It reports them with `eprintln!`, which panics when a full disk or a closed pipe is the
             // very error to report.
             .log_internal_errors(false)
