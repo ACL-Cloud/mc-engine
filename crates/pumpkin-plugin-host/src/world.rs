@@ -941,18 +941,18 @@ impl EntityHandle {
 
     /// Changes the data this entity is saved with, like `/data merge entity`. Tags that are not
     /// given keep their value. Players cannot be changed.
-    pub fn merge_nbt(&self, value: NbtInput) -> HostResult<(), String> {
+    pub fn merge_nbt(&self, value: NbtInput) -> HostResult<Result<(), String>, String> {
         let NbtTag::Compound(changes) = value? else {
-            return Err("Entity data must be a compound".to_string().into());
+            return Ok(Err("Entity data must be a compound".to_string()));
         };
         if self.0.get_player().is_some() {
-            return Err("The data of a player cannot be changed".to_string().into());
+            return Ok(Err("The data of a player cannot be changed".to_string()));
         }
         let mut nbt = NbtCompound::new();
         self.0.write_nbt(&mut nbt);
         nbt.merge(&changes);
         self.0.change_nbt(&nbt);
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// Returns this entity as a living-entity if it has health and attributes, or none otherwise.
