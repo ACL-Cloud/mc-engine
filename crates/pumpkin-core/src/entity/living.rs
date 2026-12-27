@@ -37,6 +37,7 @@ use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
 use crate::world::loot::LootContextParameters;
+use crate::world::event_context::{DamageSource, Damager};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
@@ -4782,7 +4783,32 @@ impl LivingEntity {
                 amount,
             );
         if let Some(server) = event_world.server.upgrade() {
-            damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
+            let damager = source.or(cause);
+            let context = DamageSource {
+                entity_id: self.entity.entity_id,
+                damager: damager.map(|damager| {
+                    let damager = damager.get_entity();
+                    Damager {
+                        entity_id: damager.entity_id,
+                        uuid: damager.entity_uuid,
+                        entity_type: damager.entity_type,
+                        position: damager.pos.load(),
+                    }
+                }),
+                cause: cause.map(|cause| cause.get_entity().entity_uuid).filter(|cause| {
+                    damager.is_some_and(|damager| damager.get_entity().entity_uuid != *cause)
+                }),
+                block: position.filter(|_| damager.is_none()).map(|p| {
+                    BlockPos(Vector3::new(
+                        p.x.floor() as i32,
+                        p.y.floor() as i32,
+                        p.z.floor() as i32,
+                    ))
+                }),
+            };
+            damage_event = event_world.event_context.with_damage(context, || {
+                server.plugin_manager.fire_blocking(&server, damage_event)
+            });
         }
         if damage_event.cancelled {
             return None;

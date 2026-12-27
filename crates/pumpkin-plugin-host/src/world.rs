@@ -209,6 +209,25 @@ pub enum ExplosionInteraction {
 }
 
 /// Result of a raycast operation.
+/// The direct source of a damage. It may have left the world already, like primed TNT.
+#[api]
+#[derive(Clone)]
+pub struct Damager {
+    pub id: i32,
+    pub uuid: Uuid,
+    pub entity_type: String,
+    pub position: Position,
+}
+
+/// Where a damage comes from: an entity, the entity behind it when that is another one, or a block.
+#[api]
+#[derive(Clone)]
+pub struct DamageSource {
+    pub damager: Option<Damager>,
+    pub cause: Option<Uuid>,
+    pub block: Option<BlockPos>,
+}
+
 #[api]
 #[derive(Clone, Copy)]
 pub struct RaycastResult {
@@ -1795,7 +1814,27 @@ impl WorldHandle {
     /// Finds an entity in this world by its runtime entity ID.
     #[must_use]
     pub fn get_entity_by_id(&self, id: i32) -> Option<Entity> {
-        self.0.get_entity_by_id(id)
+        self.0.get_entity_by_id(id).or_else(|| {
+            self.0
+                .event_context
+                .entity(|entity| entity.get_entity().entity_id == id)
+        })
+    }
+
+    /// Where the damage comes from that this entity takes, while its damage event is handled.
+    #[must_use]
+    pub fn get_damage_source(&self, entity_id: i32) -> Option<DamageSource> {
+        let source = self.0.event_context.damage_source(entity_id)?;
+        Some(DamageSource {
+            damager: source.damager.map(|damager| Damager {
+                id: damager.entity_id,
+                uuid: damager.uuid.into(),
+                entity_type: damager.entity_type.resource_name.to_string(),
+                position: damager.position.into(),
+            }),
+            cause: source.cause.map(Into::into),
+            block: source.block.map(Into::into),
+        })
     }
 
     /// Finds an entity in this world by its UUID.
@@ -1805,7 +1844,11 @@ impl WorldHandle {
         if let Some(player) = self.0.get_player_by_uuid(uuid) {
             return Some(player as Entity);
         }
-        self.0.get_entity_by_uuid(uuid)
+        self.0.get_entity_by_uuid(uuid).or_else(|| {
+            self.0
+                .event_context
+                .entity(|entity| entity.get_entity().entity_uuid == uuid)
+        })
     }
 
     /// Returns all entities (including players) within the axis-aligned bounding box defined by `min` and `max`.

@@ -40,6 +40,7 @@ mod broadcast;
 mod collision;
 mod effects;
 pub mod explosion;
+pub mod event_context;
 pub mod game_event;
 mod info;
 mod plugin_events;
@@ -426,6 +427,8 @@ pub struct World {
     /// Scheduled and random tick buffers, reused every tick.
     tick_data: std::sync::Mutex<pumpkin_world::level::TickData>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
+    /// Known to plugins for the time of an event only.
+    pub event_context: event_context::EventContext,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
@@ -641,6 +644,7 @@ impl World {
             active_chunks: RwLock::new(Arc::default()),
             tick_data: std::sync::Mutex::default(),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
+            event_context: event_context::EventContext::default(),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -4713,7 +4717,9 @@ impl World {
             self.clone(),
         );
         if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = self.event_context.with_entity(&entity, || {
+                server.plugin_manager.fire_blocking(&server, event)
+            });
         }
         if event.cancelled {
             return false;
@@ -4742,7 +4748,9 @@ impl World {
             player,
         );
         if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = self.event_context.with_entity(&entity, || {
+                server.plugin_manager.fire_blocking(&server, event)
+            });
         }
         if event.cancelled {
             return false;
