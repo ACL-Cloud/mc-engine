@@ -6938,7 +6938,10 @@ impl World {
                     mob.mob_set_variant_name(variant);
                 }
             }
-            self.spawn_entity(entity);
+            // Part of the ground being generated: like vanilla, plugins are not asked. They could be
+            // waiting for this very chunk.
+            entity.init_data_tracker();
+            self.add_entity_silent(entity);
         }
     }
 
