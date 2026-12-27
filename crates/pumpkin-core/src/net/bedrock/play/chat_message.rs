@@ -9,7 +9,9 @@ impl BedrockClient {
         packet: SText<'_>,
     ) {
         player.update_last_action_time();
-        if player.check_chat_spam(server, crate::entity::player::SpamType::Chat) {
+        if player.check_chat_spam(server, crate::entity::player::SpamType::Chat)
+            || crate::command::commands::refuse_if_muted(server, player)
+        {
             return;
         }
         let gameprofile = &player.gameprofile;

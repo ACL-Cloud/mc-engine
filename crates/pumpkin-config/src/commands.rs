@@ -48,6 +48,9 @@ pub struct CommandsConfig {
     /// ```
     #[toml(default = Self::default().overrides)]
     pub overrides: HashMap<String, CommandOverride>,
+    /// The commands of a public server that vanilla does not have.
+    #[toml(default = Self::default().essentials)]
+    pub essentials: EssentialsConfig,
 }
 
 impl Default for CommandsConfig {
@@ -59,6 +62,35 @@ impl Default for CommandsConfig {
             broadcast_console_to_ops: true,
             default_op_level: PermissionLvl::Zero,
             overrides: HashMap::new(),
+            essentials: EssentialsConfig::default(),
+        }
+    }
+}
+
+/// `/spawn`, `/home`, `/tpa`, `/mute`, `/tempban`, `/warn` and the commands around them.
+///
+/// A single command can also be turned off with `[commands.overrides.<name>]`.
+#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[serde(default)]
+#[toml(ignore_unknown_fields, recoverable)]
+pub struct EssentialsConfig {
+    /// Whether these commands exist. Turn them off when a plugin brings its own.
+    #[toml(default = Self::default().enabled)]
+    pub enabled: bool,
+    /// How many homes a player can save.
+    #[toml(default = Self::default().max_homes)]
+    pub max_homes: usize,
+    /// How long a `/tpa` request waits for its answer.
+    #[toml(default = Self::default().teleport_request_seconds)]
+    pub teleport_request_seconds: u64,
+}
+
+impl Default for EssentialsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_homes: 3,
+            teleport_request_seconds: 120,
         }
     }
 }

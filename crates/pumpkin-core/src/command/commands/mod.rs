@@ -28,6 +28,9 @@ mod dialog;
 mod difficulty;
 mod effect;
 mod enchant;
+mod essentials;
+pub use essentials::TeleportRequest;
+pub(crate) use essentials::refuse_if_muted;
 mod execute;
 mod experience;
 mod fetchprofile;
@@ -203,6 +206,10 @@ pub fn default_dispatcher(
     pardon::register(&mut dispatcher, registry);
     pardonip::register(&mut dispatcher, registry);
     whitelist::register(&mut dispatcher, registry);
+
+    if commands_config.essentials.enabled {
+        essentials::register(&mut dispatcher, registry, &commands_config.essentials);
+    }
 
     apply_command_overrides(&mut dispatcher, registry, commands_config);
 
