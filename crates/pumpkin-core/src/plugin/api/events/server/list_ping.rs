@@ -80,6 +80,10 @@ pub struct ServerListPingEvent {
     /// The favicon as a data URI (if any).
     #[event(writable)]
     pub favicon: Option<String>,
+
+    /// The lines shown when the client points at the player count, usually player names.
+    #[event(writable)]
+    pub sample: Vec<String>,
 }
 
 impl ServerListPingEvent {
@@ -92,6 +96,7 @@ impl ServerListPingEvent {
         max_players: u32,
         num_players: u32,
         favicon: Option<String>,
+        sample: Vec<String>,
     ) -> Self {
         Self {
             hostname,
@@ -100,6 +105,7 @@ impl ServerListPingEvent {
             max_players,
             num_players,
             favicon,
+            sample,
         }
     }
 

@@ -5634,7 +5634,9 @@ interface event {
         /// The current online player count.
         num-players: u32,
         /// The favicon as a data URI (if any).
-        favicon: option<string>
+        favicon: option<string>,
+        /// The lines shown when the client points at the player count, usually player names.
+        sample: list<string>
     }
 
     /// An event that fires once the server has finished loading.
@@ -9794,7 +9796,8 @@ interface gametest {
 // Generated from pumpkin-plugin-host by pumpkin-api-compiler.
 @since(version = 0.1.0)
 interface gui {
-    use common.{click-type, nbt-tree};
+    use common.{click-type};
+    use common.{nbt-tree};
     use screens.{screen};
     use inventory.{inventory};
     use item-stack.{item-stack};
@@ -18767,11 +18770,9 @@ interface %world {
         /// Returns whether this entity has a namespaced custom data value.
         has-custom-data: func(namespace: string, key: string) -> bool;
         /// Returns the data this entity is saved with.
-        @since(version = 0.2.1)
         get-nbt: func() -> nbt-tree;
         /// Changes the data this entity is saved with, like `/data merge entity`. Tags that are not
         /// given keep their value. Players cannot be changed.
-        @since(version = 0.2.1)
         merge-nbt: func(value: nbt-tree) -> result<_, string>;
         /// Returns this entity as a living-entity if it has health and attributes, or none otherwise.
         as-living: func() -> option<living-entity>;

@@ -1,5 +1,5 @@
 use pumpkin_protocol::{
-    Players,
+    Players, Sample,
     java::client::status::{CPingResponse, CStatusResponse},
     java::server::status::SStatusPingRequest,
 };
@@ -47,15 +47,31 @@ impl PendingConnection {
             players.max,
             players.online,
             status_response.favicon.clone(),
+            players.sample.iter().map(|s| s.name.clone()).collect(),
         );
         event = server.plugin_manager.fire(server, event).await;
 
         status_response.description = event.motd;
         status_response.favicon = event.favicon;
+        // Lines plugins left alone keep their player; new ones belong to nobody.
+        let mut listed = players.sample;
+        let sample = event
+            .sample
+            .into_iter()
+            .map(|name| {
+                listed.iter().position(|s| s.name == name).map_or_else(
+                    || Sample {
+                        name: name.clone(),
+                        id: uuid::Uuid::nil().to_string(),
+                    },
+                    |i| listed.remove(i),
+                )
+            })
+            .collect();
         status_response.players = Some(Players {
             max: event.max_players,
             online: event.num_players,
-            sample: players.sample,
+            sample,
         });
 
         let status_json = serde_json::to_string(&status_response).unwrap_or_default();

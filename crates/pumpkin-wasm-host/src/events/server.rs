@@ -92,6 +92,7 @@ mod tests {
             20,
             1,
             None,
+            vec!["Player".to_string()],
         );
         let motd = state
             .add(returned_motd.clone())
@@ -107,6 +108,7 @@ mod tests {
             max_players: 40,
             num_players: 2,
             favicon: Some("data:image/png;base64,test".to_string()),
+            sample: vec!["Line".to_string()],
         };
 
         event
@@ -120,6 +122,7 @@ mod tests {
         assert_eq!(event.max_players, 40);
         assert_eq!(event.num_players, 2);
         assert_eq!(event.favicon.as_deref(), Some("data:image/png;base64,test"));
+        assert_eq!(event.sample, ["Line"]);
         assert!(
             state
                 .resource_table
