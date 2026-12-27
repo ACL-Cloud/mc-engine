@@ -157,7 +157,6 @@ impl EntityBase for TNTEntity {
         );
 
         if fuse == 0 {
-            entity.remove();
             let world = entity.world.load_full();
             if world.level_info.load().game_rules.tnt_explodes {
                 // Vanilla `PrimedTnt.explode`: `getY(0.0625)`.
@@ -170,6 +169,9 @@ impl EntityBase for TNTEntity {
                     crate::world::ExplosionInteraction::Tnt,
                 );
             }
+            // Vanilla discards it first. Here plugins look the source of the explosion up in the
+            // world, and an explosion never touches its own source.
+            entity.remove();
         } else {
             entity.update_fluid_state(caller);
         }

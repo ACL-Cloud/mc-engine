@@ -81,6 +81,10 @@ pub struct PendingConnection {
     /// Whether a login was started. Used to reject a second `SLoginStart`, which
     /// would otherwise replace an already authenticated profile.
     pub login_started: bool,
+    /// Whether plugins were already asked about the player.
+    pub pre_login_done: bool,
+    /// Whether a plugin vouched for the account, so the client does not have to prove it.
+    pub account_verified: bool,
     /// Whether `CLoginSuccess` has been sent, mirroring vanilla's
     /// `State::PROTOCOL_SWITCHING`. Login acknowledgement is only valid after it.
     pub login_success_sent: bool,
@@ -142,6 +146,8 @@ impl PendingConnection {
             brand: None,
             packet_limiter,
             login_started: false,
+            pre_login_done: false,
+            account_verified: false,
             login_success_sent: false,
             known_packs_started: false,
             awaiting_known_packs: false,

@@ -36,8 +36,8 @@ use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
-use crate::world::loot::LootContextParameters;
 use crate::world::event_context::{DamageSource, Damager};
+use crate::world::loot::LootContextParameters;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
@@ -4795,9 +4795,11 @@ impl LivingEntity {
                         position: damager.pos.load(),
                     }
                 }),
-                cause: cause.map(|cause| cause.get_entity().entity_uuid).filter(|cause| {
-                    damager.is_some_and(|damager| damager.get_entity().entity_uuid != *cause)
-                }),
+                cause: cause
+                    .map(|cause| cause.get_entity().entity_uuid)
+                    .filter(|cause| {
+                        damager.is_some_and(|damager| damager.get_entity().entity_uuid != *cause)
+                    }),
                 block: position.filter(|_| damager.is_none()).map(|p| {
                     BlockPos(Vector3::new(
                         p.x.floor() as i32,
@@ -5485,7 +5487,14 @@ impl EntityBase for LivingEntity {
                 .item_in_use
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+                .clone()
+                .filter(|item| {
+                    let allowed = self.fire_consume_event(caller, item);
+                    if !allowed {
+                        self.clear_active_hand();
+                    }
+                    allowed
+                });
             if let Some(item) = item_in_use.as_ref() {
                 // Consume item
                 self.consume_food_and_effects(caller, item);
@@ -5655,6 +5664,39 @@ impl LivingEntity {
         let efficiency = self.get_attribute_value(&Attributes::MOVEMENT_EFFICIENCY) as f32;
         let super_factor = self.entity.get_block_speed_factor();
         super_factor + efficiency * (1.0 - super_factor)
+    }
+
+    /// Asks plugins once the player has finished eating or drinking. `false` when they refused.
+    fn fire_consume_event(&self, caller: &dyn EntityBase, item: &ItemStack) -> bool {
+        if item.get_data_component::<ConsumableImpl>().is_none() {
+            return true;
+        }
+        let Some(player) = caller
+            .get_player()
+            .and_then(|player| player.world().get_player_by_uuid(player.gameprofile.id))
+        else {
+            return true;
+        };
+        let off_hand = *self
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            == Some(Hand::Left);
+        let Some(server) = player.world().server.upgrade() else {
+            return true;
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
+                player.clone(),
+                item.item.registry_key.to_string(),
+                off_hand,
+            ),
+        );
+        if event.cancelled {
+            player.sync_inventory_to_client();
+        }
+        !event.cancelled
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {

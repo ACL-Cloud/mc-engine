@@ -24,16 +24,6 @@ impl JavaClient {
 
         let mut item_in_hand = inventory.get_stack_in_hand(hand);
 
-        let mut consume_event =
-            crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
-                player.clone(),
-                item_in_hand.item.registry_key.to_string(),
-            );
-        consume_event = server.plugin_manager.fire_blocking(server, consume_event);
-        if consume_event.cancelled {
-            return;
-        }
-
         crate::item::record_item_use(player, item_in_hand.item);
 
         let hit = player.world().clip(&pumpkin_world::clip::ClipContext::new(

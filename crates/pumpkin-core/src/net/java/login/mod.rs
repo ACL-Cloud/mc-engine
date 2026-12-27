@@ -1,7 +1,7 @@
 use arc_swap::ArcSwap;
 use pumpkin_data::{packet::CURRENT_MC_VERSION, translation};
 use pumpkin_protocol::{
-    ConnectionState, Label, Link, LinkType,
+    ConnectionState, Label, Link, LinkType, Property,
     java::client::{
         config::{
             CConfigAddResourcePack, CConfigServerLinks, CFeatureFlags, CFinishConfig, CKnownPacks,

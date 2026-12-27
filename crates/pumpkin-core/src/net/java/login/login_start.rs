@@ -65,12 +65,18 @@ impl PendingConnection {
                 offline_uuid(&login_start.name)
             };
 
-            let profile = GameProfile {
+            let mut profile = GameProfile {
                 id,
                 name: login_start.name.into_string(),
                 properties: ArcSwap::new(Arc::new(vec![])),
                 profile_actions: None,
             };
+
+            // Data appended to the address comes from a program that forwards players: a plugin
+            // may know who this is, and such a client has no account to prove.
+            if self.server_address.contains('\0') && !self.pre_login(server, &mut profile).await {
+                return Some(PacketHandlerResult::Stop);
+            }
 
             if server.advanced_config.networking.java.compression.enabled {
                 self.requested_compression = Some(
@@ -89,7 +95,8 @@ impl PendingConnection {
             let online_mode = server.advanced_config.networking.java.online_mode;
             // Clients before 1.20.5 have no `should_authenticate` flag in `CEncryptionRequest`
             // and always contact Mojang's session server on encryption.
-            if server.advanced_config.networking.java.encryption
+            if !self.account_verified
+                && server.advanced_config.networking.java.encryption
                 && (online_mode
                     || self.version.load() >= pumpkin_util::version::JavaMinecraftVersion::V_1_20_5)
             {

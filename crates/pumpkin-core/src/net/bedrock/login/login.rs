@@ -258,6 +258,12 @@ impl BedrockClient {
                 player_uuid: profile.id,
                 ip_address: self.address,
                 kick_message: TextComponent::text("Disconnected"),
+                connection_id: 0,
+                server_address: String::new(),
+                verified_uuid: None,
+                verified_name: None,
+                textures: None,
+                textures_signature: None,
                 cancelled: false,
             };
         pre_login_event = server.plugin_manager.fire(server, pre_login_event).await;

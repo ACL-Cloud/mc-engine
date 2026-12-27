@@ -11,14 +11,18 @@ pub struct PlayerItemConsumeEvent {
 
     /// The registry name of the item being consumed.
     pub item_name: String,
+
+    /// Whether the player holds it in the off hand.
+    pub off_hand: bool,
 }
 
 impl PlayerItemConsumeEvent {
     #[must_use]
-    pub const fn new(player: Arc<Player>, item_name: String) -> Self {
+    pub const fn new(player: Arc<Player>, item_name: String, off_hand: bool) -> Self {
         Self {
             player,
             item_name,
+            off_hand,
             cancelled: false,
         }
     }

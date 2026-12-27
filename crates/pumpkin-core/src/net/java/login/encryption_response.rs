@@ -196,24 +196,61 @@ impl PendingConnection {
     }
 
     /// Fires the pre login event and sends the login success packet.
-    pub(super) async fn finish_login(
+    /// Asks plugins about the player. `false` when they refused it. A plugin can vouch for
+    /// another account, which replaces the one the client claimed.
+    pub(super) async fn pre_login(
         &mut self,
         server: &Arc<Server>,
-        profile: &GameProfile,
-    ) -> Option<PacketHandlerResult> {
-        let mut pre_login_event =
+        profile: &mut GameProfile,
+    ) -> bool {
+        self.pre_login_done = true;
+        let mut event =
             crate::plugin::api::events::player::async_player_pre_login::AsyncPlayerPreLoginEvent {
                 player_name: profile.name.clone(),
                 player_uuid: profile.id,
                 ip_address: self.address,
                 kick_message: TextComponent::text("Disconnected"),
+                connection_id: self.id,
+                server_address: self.server_address.clone(),
+                verified_uuid: None,
+                verified_name: None,
+                textures: None,
+                textures_signature: None,
                 cancelled: false,
             };
-        pre_login_event = server.plugin_manager.fire(server, pre_login_event).await;
-        if pre_login_event.cancelled {
-            self.kick(pre_login_event.kick_message).await;
+        event = server.plugin_manager.fire(server, event).await;
+        if event.cancelled {
+            self.kick(event.kick_message).await;
+            return false;
+        }
+        if let Some(id) = event.verified_uuid.and_then(|id| id.parse().ok()) {
+            profile.id = id;
+            if let Some(name) = event.verified_name {
+                profile.name = name;
+            }
+            if let Some(value) = event.textures {
+                profile.properties.store(Arc::new(vec![Property {
+                    name: "textures".into(),
+                    value: value.into(),
+                    signature: event.textures_signature.map(Into::into),
+                }]));
+            }
+            self.gameprofile = Some(profile.clone());
+            self.account_verified = true;
+        }
+        true
+    }
+
+    pub(super) async fn finish_login(
+        &mut self,
+        server: &Arc<Server>,
+        profile: &GameProfile,
+    ) -> Option<PacketHandlerResult> {
+        let mut profile = profile.clone();
+        if !self.pre_login_done && !self.pre_login(server, &mut profile).await {
             return Some(PacketHandlerResult::Stop);
         }
+        let profile = &profile;
 
         let version = self.version.load();
         let mut options = 0;
