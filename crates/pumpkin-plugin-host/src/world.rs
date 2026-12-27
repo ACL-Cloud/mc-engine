@@ -21,6 +21,7 @@ use pumpkin_data::{
     entity::EntityType as InternalEntityType,
 };
 use pumpkin_macros::api;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::{
     boundingbox::BoundingBox as InternalBoundingBox, position::BlockPos as InternalBlockPos,
     vector2::Vector2, vector3::Vector3,
@@ -928,6 +929,30 @@ impl EntityHandle {
     #[must_use]
     pub fn has_custom_data(&self, namespace: &str, key: &str) -> bool {
         self.0.get_entity().has_custom_data(namespace, key)
+    }
+
+    /// Returns the data this entity is saved with.
+    #[must_use]
+    pub fn get_nbt(&self) -> NbtOutput {
+        let mut nbt = NbtCompound::new();
+        self.0.write_nbt(&mut nbt);
+        NbtTag::Compound(nbt)
+    }
+
+    /// Changes the data this entity is saved with, like `/data merge entity`. Tags that are not
+    /// given keep their value. Players cannot be changed.
+    pub fn merge_nbt(&self, value: NbtInput) -> HostResult<(), String> {
+        let NbtTag::Compound(changes) = value? else {
+            return Err("Entity data must be a compound".to_string().into());
+        };
+        if self.0.get_player().is_some() {
+            return Err("The data of a player cannot be changed".to_string().into());
+        }
+        let mut nbt = NbtCompound::new();
+        self.0.write_nbt(&mut nbt);
+        nbt.merge(&changes);
+        self.0.read_nbt_non_mut(&nbt);
+        Ok(())
     }
 
     /// Returns this entity as a living-entity if it has health and attributes, or none otherwise.
