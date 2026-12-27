@@ -265,6 +265,7 @@ impl Server {
         );
 
         let world_path = basic_config.get_world_path();
+        let player_idle_timeout = basic_config.player_idle_timeout;
 
         let block_registry = super::block::registry::default_registry();
 
@@ -324,6 +325,8 @@ impl Server {
         };
 
         let mut level_info = level_info;
+        // Like the official dedicated server, the configured value wins at every start.
+        level_info.difficulty = basic_config.default_difficulty;
         if basic_config.hardcore {
             level_info.enable_hardcore();
             if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
@@ -470,7 +473,7 @@ impl Server {
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
             server_guid: rand::random(),
-            player_idle_timeout: AtomicI32::new(0),
+            player_idle_timeout: AtomicI32::new(player_idle_timeout),
             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
             world_info_writer: Arc::new(AnvilLevelInfo),
             level_info,
@@ -1938,6 +1941,9 @@ impl Server {
         let online = u32::try_from(sample.len()).unwrap_or(u32::MAX);
         sample.shuffle(&mut rand::rng());
         sample.truncate(MAX_STATUS_SAMPLE);
+        if self.advanced_config.networking.java.hide_online_players {
+            sample.clear();
+        }
         Players {
             max: self.max_players(),
             online,
@@ -2648,6 +2654,30 @@ mod tests {
         for world in server.worlds.load().iter() {
             world.shutdown().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_configured_difficulty_is_applied() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::Difficulty;
+
+        let folder = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().join("world").to_string_lossy().into_owned(),
+            default_difficulty: Difficulty::Hard,
+            ..Default::default()
+        };
+        let server = crate::test_support::TestServer::configured(
+            folder,
+            Server::new(
+                basic,
+                AdvancedConfiguration::default(),
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                vec![],
+            ),
+        )?;
+        assert_eq!(server.get_difficulty(), Difficulty::Hard);
         Ok(())
     }
 
