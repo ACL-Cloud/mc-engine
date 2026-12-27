@@ -1204,15 +1204,17 @@ impl JavaClient {
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
+        observe: bool,
     ) -> Result<(), Box<dyn PumpkinError>> {
         // The multiversion plugin has converted older clients' packets to 26.3 by now.
         let version = CURRENT_MC_VERSION;
 
         let event_payload;
-        let (packet_id, mut payload) = if server
-            .plugin_manager
-            .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
-        ) {
+        let (packet_id, mut payload) = if observe
+            && server
+                .plugin_manager
+                .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>()
+        {
             let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
                 player.clone(),
                 packet.id,

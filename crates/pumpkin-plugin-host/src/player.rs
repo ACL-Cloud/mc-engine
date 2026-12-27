@@ -54,6 +54,7 @@ use pumpkin_inventory::{
 };
 use pumpkin_macros::api;
 use pumpkin_protocol::{
+    RawPacket,
     ConnectionState, IdOr, Label, Link as ProtocolLink, Property,
     bedrock::client::{
         PackIdVersion, TitleType,
@@ -3320,6 +3321,16 @@ impl JavaPlayer {
     pub fn send_raw_packet(&self, packet_id: i32, payload: &[u8]) -> HostResult<()> {
         let client = self.0.client.java().ok_or("Not a java player")?;
         client.try_enqueue_raw_packet_direct(packet_id, payload);
+        Ok(())
+    }
+
+    /// Handles a serverbound packet as if the client had sent it, without asking plugins again.
+    pub fn receive_raw_packet(&self, packet_id: i32, payload: &[u8]) -> HostResult<()> {
+        self.0.client.java().ok_or("Not a java player")?;
+        self.0.answered_packets.push(RawPacket {
+            id: packet_id,
+            payload: Bytes::copy_from_slice(payload),
+        });
         Ok(())
     }
 
