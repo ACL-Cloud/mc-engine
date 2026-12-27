@@ -3049,7 +3049,7 @@ impl Entity {
     }
 
     /// Resolves Y first, then the larger horizontal axis last.
-    fn collide_with_boxes(
+    pub(crate) fn collide_with_boxes(
         movement: Vector3<f64>,
         bounding_box: BoundingBox,
         colliders: &[BoundingBox],

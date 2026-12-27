@@ -11,10 +11,12 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
-use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
+use pumpkin_util::math::{
+    boundingbox::BoundingBox, position::BlockPos, vector3::Vector3, wrap_degrees,
+};
 use pumpkin_util::text::TextComponent;
 
-use crate::entity::{EntityBase, MoverType};
+use crate::entity::{Entity, EntityBase, MoverType};
 use crate::net::{ClientPlatform, DisconnectReason};
 use crate::plugin::player::player_input::PlayerInputEvent;
 use crate::plugin::player::player_move::PlayerMoveEvent;
@@ -45,7 +47,88 @@ pub enum ClientMoveOutcome {
     Ignored,
 }
 
+/// Squared distance one move may cover beyond the velocity the server knows (vanilla values).
+const MOVED_TOO_QUICKLY_SQ: f64 = 100.0;
+const MOVED_TOO_QUICKLY_GLIDING_SQ: f64 = 300.0;
+/// Squared horizontal distance between the asked and the possible move (vanilla value).
+const MOVED_WRONGLY_SQ: f64 = 0.0625;
+/// Height checked against blocks: the lowest pose. The server learns of a pose change after the
+/// client already moved with it, a taller box would refuse the entry of a one block high gap.
+const CHECKED_HEIGHT: f64 = 0.6;
+
+/// Why the server puts a player back where it was.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RefusedMove {
+    /// The chunk is not there yet: neither side can know what the player would stand on.
+    ChunkNotLoaded,
+    TooQuick,
+    ThroughBlocks,
+}
+
+/// Whether a box moving by `movement` between `colliders` cuts through them. A player already
+/// inside a block (sand fell on it, a door closed) may always leave.
+fn cuts_through(old: BoundingBox, movement: Vector3<f64>, colliders: &[BoundingBox]) -> bool {
+    let start = old.expand_all(-1.0e-5);
+    let end = old.shift(movement).expand_all(-1.0e-5);
+    if colliders
+        .iter()
+        .any(|shape| shape.intersects(&end) && !shape.intersects(&start))
+    {
+        return true;
+    }
+    let possible = Entity::collide_with_boxes(movement, old, colliders);
+    (movement - possible).horizontal_length_squared() > MOVED_WRONGLY_SQ
+        && !colliders.iter().any(|shape| shape.intersects(&start))
+}
+
 impl Player {
+    /// Vanilla `handleMovePlayer`: "moved too quickly" and "moved wrongly". Without them a client
+    /// walks through walls, and one whose chunks arrive late sinks through the ground.
+    pub(crate) fn refused_client_move(
+        &self,
+        from: Vector3<f64>,
+        to: Vector3<f64>,
+    ) -> Option<RefusedMove> {
+        let entity = self.get_entity();
+        if !matches!(self.client.as_ref(), ClientPlatform::Java(_))
+            || from == to
+            || self.is_sleeping()
+        {
+            return None;
+        }
+        let world = self.world();
+        if !world
+            .level
+            .is_chunk_loaded(&BlockPos::floored_v(to).chunk_position())
+        {
+            return Some(RefusedMove::ChunkNotLoaded);
+        }
+        let movement = to - from;
+        let gliding = entity.is_fall_flying();
+        let (checked, limit) = {
+            let info = world.level_info.load();
+            if gliding {
+                (
+                    info.game_rules.player_movement_check && info.game_rules.elytra_movement_check,
+                    MOVED_TOO_QUICKLY_GLIDING_SQ,
+                )
+            } else {
+                (info.game_rules.player_movement_check, MOVED_TOO_QUICKLY_SQ)
+            }
+        };
+        if checked && movement.length_squared() - entity.velocity.load().length_squared() > limit {
+            return Some(RefusedMove::TooQuick);
+        }
+        if self.is_spectator() {
+            return None;
+        }
+        let mut old = entity.bounding_box.load();
+        old.max.y = old.max.y.min(old.min.y + CHECKED_HEIGHT);
+        let colliders = world.client_move_colliders(old.stretch(movement));
+        (!colliders.is_empty() && cuts_through(old, movement, &colliders))
+            .then_some(RefusedMove::ThroughBlocks)
+    }
+
     pub(crate) const fn clamp_horizontal(pos: f64) -> f64 {
         pos.clamp(-3.0E7, 3.0E7)
     }
@@ -275,6 +358,15 @@ impl Player {
         }
 
         let pos = target.unwrap_or(last_pos);
+        if let Some(reason) = self.refused_client_move(last_pos, pos) {
+            tracing::debug!(
+                "{} put back at {last_pos:?}, asked for {pos:?}: {reason:?}",
+                self.gameprofile.name
+            );
+            self.apply_and_broadcast_look(requested);
+            self.reject_client_move();
+            return ClientMoveOutcome::Rejected;
+        }
         let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
         entity.set_pos(pos);
 
