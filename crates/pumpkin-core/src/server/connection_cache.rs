@@ -1,19 +1,16 @@
-use crate::entity::player::Player;
 use base64::{Engine as _, engine::general_purpose};
 use core::error;
 use pumpkin_config::BasicConfiguration;
 use pumpkin_data::packet::{CURRENT_MC_VERSION, LOWEST_SUPPORTED_MC_VERSION};
 use pumpkin_protocol::{
-    Players, Sample, StatusResponse, Version,
+    Players, StatusResponse, Version,
     java::client::{config::CPluginMessage, status::CStatusResponse},
 };
 use pumpkin_util::text::TextComponent;
 use std::{fs, path::Path};
 use tracing::{debug, info, warn};
-use uuid::Uuid;
 
 const DEFAULT_ICON: &[u8] = include_bytes!("../../../../assets/default_icon.png");
-const MAX_SAMPLE_PLAYERS: usize = 12;
 
 fn load_icon_from_file<P: AsRef<Path>>(path: P) -> Result<String, Box<dyn error::Error>> {
     let buf = fs::read(path)?;
@@ -37,7 +34,6 @@ fn load_icon_from_bytes(png_data: &[u8]) -> String {
 
 pub struct CachedStatus {
     pub status_response: StatusResponse,
-    player_samples: Vec<(Uuid, String)>,
 }
 
 pub struct CachedBranding {
@@ -83,11 +79,8 @@ impl CachedBranding {
 impl CachedStatus {
     #[must_use]
     pub fn new(config: &BasicConfiguration, motd: &str, max_players: u32) -> Self {
-        let status_response = Self::build_response(config, motd, max_players);
-
         Self {
-            status_response,
-            player_samples: Vec::new(),
+            status_response: Self::build_response(config, motd, max_players),
         }
     }
 
@@ -111,46 +104,6 @@ impl CachedStatus {
         let response = self.get_status_response(client_protocol);
         let json = serde_json::to_string(&response).unwrap_or_default();
         CStatusResponse::new(json)
-    }
-
-    fn build_sample_list(&self) -> Vec<Sample> {
-        self.player_samples
-            .iter()
-            .take(MAX_SAMPLE_PLAYERS)
-            .map(|(id, name)| Sample {
-                name: name.clone(),
-                id: id.to_string(),
-            })
-            .collect()
-    }
-
-    pub fn add_player(&mut self, player: &Player) {
-        let player_id = player.gameprofile.id;
-        let player_name = player.gameprofile.name.clone();
-
-        if !self.player_samples.iter().any(|(id, _)| *id == player_id) {
-            self.player_samples.push((player_id, player_name));
-            let sample = self.build_sample_list();
-
-            if let Some(players) = &mut self.status_response.players {
-                players.online = players.online.saturating_add(1);
-                players.sample = sample;
-            }
-        }
-    }
-
-    pub fn remove_player(&mut self, player: &Player) {
-        let player_id = player.gameprofile.id;
-
-        if self.player_samples.iter().any(|(id, _)| *id == player_id) {
-            self.player_samples.retain(|(id, _)| *id != player_id);
-            let sample = self.build_sample_list();
-
-            if let Some(players) = &mut self.status_response.players {
-                players.online = players.online.saturating_sub(1);
-                players.sample = sample;
-            }
-        }
     }
 
     pub fn build_response(

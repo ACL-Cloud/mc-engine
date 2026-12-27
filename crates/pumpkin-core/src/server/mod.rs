@@ -37,7 +37,9 @@ use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
 use pumpkin_protocol::java::client::play::{CChangeDifficulty, CPlayerInfoUpdate, CTabList};
-use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
+use pumpkin_protocol::{
+    BClientPacket, ClientPacket, Players, Sample, java::client::config::CPluginMessage,
+};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
@@ -49,7 +51,7 @@ use pumpkin_world::world_info::anvil::{
 use pumpkin_world::world_info::{
     DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
 };
-use rand::seq::IndexedRandom;
+use rand::seq::{IndexedRandom, SliceRandom};
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
 use rustc_hash::FxHashSet;
@@ -85,6 +87,9 @@ pub use recipe::RecipeManager;
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
+
+/// The most names a server list answer carries, as in vanilla.
+const MAX_STATUS_SAMPLE: usize = 12;
 
 /// Spawn options for a simulated player.
 #[derive(Clone, Copy, Debug)]
@@ -1256,7 +1261,7 @@ impl Server {
         let mut player = Player::new(
             client,
             profile,
-            config.clone().unwrap_or_default(),
+            config.unwrap_or_default(),
             &world,
             gamemode,
         );
@@ -1295,14 +1300,13 @@ impl Server {
             advancements.player = Arc::downgrade(&player);
         };
 
-        self.admit_new_player(player, world, config)
+        self.admit_new_player(player, world)
     }
 
     fn admit_new_player(
         self: &Arc<Self>,
         player: Arc<Player>,
         world: Arc<World>,
-        config: Option<PlayerConfig>,
     ) -> Option<(Arc<Player>, Arc<World>)> {
         send_cancellable_blocking! {{
             self;
@@ -1322,17 +1326,6 @@ impl Server {
                             .write()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         user_cache.upsert(player.gameprofile.id, player.gameprofile.name.clone());
-                    }
-
-                    // TODO: Config if we want increase online
-                    if let Some(config) = config {
-                        // TODO: Config so we can also just ignore this hehe
-                        if config.server_listing {
-                            self.listing
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .add_player(&player);
-                        }
                     }
 
                     let player_dto = crate::net::management::dto::PlayerDto::new(
@@ -1435,7 +1428,7 @@ impl Server {
         let mut player = Player::new(
             Arc::new(ClientPlatform::simulated_player(persistent)),
             profile,
-            config.clone(),
+            config,
             world,
             gamemode,
         );
@@ -1477,8 +1470,7 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .player = Arc::downgrade(&player);
 
-        let Some((player, world)) = self.admit_new_player(player, world.clone(), Some(config))
-        else {
+        let Some((player, world)) = self.admit_new_player(player, world.clone()) else {
             return Err("Simulated player login was cancelled".to_string());
         };
         world.announce_player_join(&player, self).await;
@@ -1495,11 +1487,6 @@ impl Server {
         );
         self.management_hub.broadcast_player_left(&player_dto);
 
-        // TODO: Config if we want decrease online
-        self.listing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove_player(player);
         self.forget_player(player);
         // Break the Arc cycle between the player and its client.
         player.client.clear_player();
@@ -1919,6 +1906,37 @@ impl Server {
                 .count();
         }
         count + self.players_in_credits().count()
+    }
+
+    /// Who is online, for the server list. Like vanilla, everyone counts, and players who turned
+    /// off "Allow Server Listings" show up without a name.
+    pub fn status_players(&self) -> Players {
+        let mut sample: Vec<_> = self
+            .player_list()
+            .into_iter()
+            .filter(|player| !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)))
+            .map(|player| {
+                if player.config.load().server_listing {
+                    Sample {
+                        name: player.gameprofile.name.clone(),
+                        id: player.gameprofile.id.to_string(),
+                    }
+                } else {
+                    Sample {
+                        name: "Anonymous Player".to_string(),
+                        id: uuid::Uuid::nil().to_string(),
+                    }
+                }
+            })
+            .collect();
+        let online = u32::try_from(sample.len()).unwrap_or(u32::MAX);
+        sample.shuffle(&mut rand::rng());
+        sample.truncate(MAX_STATUS_SAMPLE);
+        Players {
+            max: self.max_players(),
+            online,
+            sample,
+        }
     }
 
     /// Similar to [`Server::get_player_count`] >= n, but may be more efficient since it stops its iteration through all worlds as soon as n players were found.
@@ -2621,6 +2639,44 @@ mod tests {
         server.remove_player(&player);
         drop(player);
         assert!(weak.upgrade().is_none());
+        for world in server.worlds.load().iter() {
+            world.shutdown().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_server_list_counts_everyone_and_hides_unlisted_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{java_sound_recipient, server};
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        assert_eq!(server.status_players().online, 0);
+
+        let (listed, _listed_peer) = java_sound_recipient(&server, &world, "listed")?;
+        let (hidden, _hidden_peer) = java_sound_recipient(&server, &world, "hidden")?;
+        for (player, server_listing) in [(&listed, true), (&hidden, false)] {
+            let mut config = (**player.config.load()).clone();
+            config.server_listing = server_listing;
+            player.config.store(Arc::new(config));
+        }
+        let players = server.status_players();
+        assert_eq!(players.online, 2);
+        let mut names: Vec<_> = players.sample.into_iter().map(|s| s.name).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Anonymous Player", "listed"]);
+
+        listed.client.java().ok_or("expected Java client")?.close();
+        listed.remove().await;
+        server.remove_player(&listed);
+        assert_eq!(server.status_players().online, 1);
         for world in server.worlds.load().iter() {
             world.shutdown().await?;
         }
