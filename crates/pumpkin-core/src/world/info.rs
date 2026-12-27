@@ -56,6 +56,28 @@ impl World {
             .unwrap_or("world")
     }
 
+    /// The name clients know this world by: its dimension for the first world of a dimension, its
+    /// own name for the others.
+    #[must_use]
+    pub fn client_name(&self) -> String {
+        let dimension = self.dimension.minecraft_name;
+        let first = self
+            .server
+            .upgrade()
+            .and_then(|server| server.get_loaded_world(&self.dimension));
+        if first.is_none_or(|world| std::ptr::eq(Arc::as_ptr(&world), self)) {
+            return dimension.to_string();
+        }
+        let name = self.get_world_name().to_lowercase();
+        format!(
+            "minecraft:{}",
+            name.replace(
+                |c: char| !matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/'),
+                "_"
+            )
+        )
+    }
+
     /// Returns the configured shared world spawn block position and rotation.
     #[must_use]
     pub fn get_spawn_location(&self) -> (BlockPos, f32, f32) {

@@ -68,6 +68,9 @@ pub struct PlayerSpawnData {
     pub portal_cooldown: VarInt,
     /// The height of the ocean level, usually 63 (Added in 1.21.2).
     pub sealevel: VarInt,
+    /// The name of the world, when it is not the first one of its dimension. The client only starts
+    /// over with chunks and entities when this name changes.
+    pub world_name: Option<ResourceLocation>,
 }
 
 impl PlayerSpawnData {
@@ -94,7 +97,14 @@ impl PlayerSpawnData {
             death_dimension_name,
             portal_cooldown,
             sealevel,
+            world_name: None,
         }
+    }
+
+    #[must_use]
+    pub fn in_world(mut self, name: ResourceLocation) -> Self {
+        self.world_name = (name != self.dimension.minecraft_name).then_some(name);
+        self
     }
 
     pub fn write_packet_data(
@@ -111,7 +121,11 @@ impl PlayerSpawnData {
         } else {
             write.write_i8(self.dimension.id as i8)?;
         }
-        write.write_string(self.dimension.minecraft_name)?;
+        write.write_string(
+            self.world_name
+                .as_deref()
+                .unwrap_or(self.dimension.minecraft_name),
+        )?;
         if version < &JavaMinecraftVersion::V_26_4 {
             write.write_i64_be(self.hashed_seed)?;
         }
@@ -166,7 +180,7 @@ impl PlayerSpawnData {
             }
         };
 
-        let _world_name = read.get_str()?;
+        let world_name: ResourceLocation = read.get_str()?.into();
         let hashed_seed = if version < &JavaMinecraftVersion::V_26_4 {
             read.get_i64_be()?
         } else {
@@ -200,6 +214,7 @@ impl PlayerSpawnData {
             VarInt(63)
         };
 
+        let minecraft_name = dimension.minecraft_name;
         Ok(Self {
             dimension,
             hashed_seed,
@@ -210,6 +225,7 @@ impl PlayerSpawnData {
             death_dimension_name,
             portal_cooldown,
             sealevel,
+            world_name: (world_name != minecraft_name).then_some(world_name),
         })
     }
 }

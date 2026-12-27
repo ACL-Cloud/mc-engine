@@ -6043,7 +6043,8 @@ impl Player {
                                 last_death_location,
                                 VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
                                 new_world.sea_level.into(),
-                            ),
+                            )
+                            .in_world(new_world.client_name()),
                             CRespawn::KEEP_ALL_DATA,
                         );
                         if let Ok(data) = java.serialize_packet(&packet) {
