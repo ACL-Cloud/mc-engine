@@ -94,6 +94,17 @@ use crate::data::advancement_data::AdvancementManager;
 
 /// The most names a server list answer carries, as in vanilla.
 const MAX_STATUS_SAMPLE: usize = 12;
+/// A tick this long is explained in the debug log.
+const SLOW_TICK: Duration = Duration::from_millis(200);
+
+/// Runs a task that waits for the disk, without holding up the connections that share its thread.
+fn on_disk<T>(task: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(task),
+        _ => task(),
+    }
+}
 
 /// Spawn options for a simulated player.
 #[derive(Clone, Copy, Debug)]
@@ -1193,7 +1204,7 @@ impl Server {
         self.management_hub.broadcast_server_saving();
 
         let mut result = Ok(());
-        if let Err(err) = self.save_all_world_info() {
+        if let Err(err) = on_disk(|| self.save_all_world_info()) {
             error!("Failed to save world info: {err}");
             result = result.and(Err(format!("Failed to save world info: {err}")));
         }
@@ -1216,7 +1227,7 @@ impl Server {
             }
         }
 
-        if let Err(err) = self.player_data_storage.save_all_players(self) {
+        if let Err(err) = on_disk(|| self.player_data_storage.save_all_players(self)) {
             error!("Failed to save player data: {err}");
             result = result.and(Err(format!("Failed to save player data: {err}")));
         }
@@ -1249,6 +1260,8 @@ impl Server {
                 result = result.and(Err(format!("Failed to join scoreboard save task: {err}")));
             }
         }
+
+        on_disk(crate::data::writer::flush);
 
         if result.is_ok() {
             self.management_hub.broadcast_server_saved();
@@ -1656,6 +1669,10 @@ impl Server {
         if let Err(err) = self.save_all_world_info() {
             error!("Failed to save level.dat: {err}");
         }
+        if let Err(err) = self.save_command_data().await {
+            error!("{err}");
+        }
+        on_disk(crate::data::writer::flush);
         info!("Completed worlds");
     }
 

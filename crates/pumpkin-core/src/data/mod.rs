@@ -18,6 +18,7 @@ pub mod muted_player;
 pub mod player_server;
 pub mod usercache;
 pub mod whitelist;
+pub mod writer;
 
 #[derive(Default)]
 pub struct VanillaData {
@@ -58,6 +59,7 @@ pub trait LoadJSONConfiguration {
             let _ = fs::create_dir(&data_dir);
         }
         let path = data_dir.join(Self::get_path());
+        writer::flush();
 
         let config = if path.exists() {
             let file_content = match fs::read_to_string(&path) {
@@ -124,11 +126,6 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
             }
         };
 
-        if let Err(err) = write_atomic(&path, content.as_bytes()) {
-            warn!(
-                "Couldn't write operator config to {}. Reason: {err}",
-                path.display()
-            );
-        }
+        writer::write_later(path, content);
     }
 }
