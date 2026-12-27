@@ -1,6 +1,9 @@
-use pumpkin_core::plugin::api::gui::{PluginGui, PluginInventory};
+use crate::HostResult;
+use pumpkin_core::entity::passive::villager::offers_from_nbt;
+use pumpkin_core::plugin::api::gui::{PluginGui, PluginInventory, PluginMerchant};
 use pumpkin_inventory::{Clearable, Inventory as _};
 use pumpkin_macros::api;
+use pumpkin_nbt::tag::NbtTag;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -15,6 +18,8 @@ pub type TextComponent = pumpkin_util::text::TextComponent;
 pub type Inventory = crate::inventory::InventoryProvider;
 #[api(import = "item-stack")]
 pub type ItemStack = crate::item_stack::SharedStack;
+#[api(import = "common", name = "nbt-tree")]
+pub type NbtInput = crate::item_stack::NbtInput;
 
 #[repr(transparent)]
 #[derive(ref_cast::RefCast)]
@@ -32,6 +37,7 @@ impl Gui {
             inventory: Arc::new(PluginInventory::new(size)),
             allow_grab_items: true,
             allow_put_items: true,
+            merchant: None,
         })))
     }
 
@@ -67,6 +73,33 @@ impl Gui {
     /// Returns the number of slots in this GUI.
     pub async fn get_size(&self) -> u32 {
         self.0.lock().await.inventory.size() as u32
+    }
+
+    /// Makes this merchant GUI trade. `recipes` is the list a villager saves in `Offers`: a
+    /// compound with a `Recipes` list. The trades start when the GUI is opened.
+    pub async fn set_offers(
+        &self,
+        recipes: NbtInput,
+        level: i32,
+        experience: i32,
+        show_progress: bool,
+        can_restock: bool,
+    ) -> HostResult<Result<(), String>, String> {
+        let NbtTag::Compound(data) = recipes? else {
+            return Ok(Err("Offers must be a compound".to_string()));
+        };
+        let mut gui = self.0.lock().await;
+        if gui.window_type != Screen::Merchant {
+            return Ok(Err("Only a merchant screen has offers".to_string()));
+        }
+        gui.merchant = Some(PluginMerchant {
+            offers: offers_from_nbt(data.get_list("Recipes").unwrap_or_default()),
+            level,
+            experience,
+            show_progress,
+            can_restock,
+        });
+        Ok(Ok(()))
     }
 
     /// Clears all items from the GUI.

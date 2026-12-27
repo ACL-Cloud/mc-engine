@@ -8,6 +8,7 @@ use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour};
 use pumpkin_inventory::slot::{NormalSlot, Slot};
 use pumpkin_inventory::{Clearable, Inventory};
+use pumpkin_protocol::java::client::play::MerchantOffer;
 use pumpkin_util::text::TextComponent;
 
 pub struct PluginGui {
@@ -16,6 +17,18 @@ pub struct PluginGui {
     pub inventory: Arc<PluginInventory>,
     pub allow_grab_items: bool,
     pub allow_put_items: bool,
+    /// What a merchant screen sells. Without it the screen is a plain container.
+    pub merchant: Option<PluginMerchant>,
+}
+
+/// The trades of a merchant screen, and what the client shows of the merchant.
+#[derive(Clone)]
+pub struct PluginMerchant {
+    pub offers: Vec<MerchantOffer>,
+    pub level: i32,
+    pub experience: i32,
+    pub show_progress: bool,
+    pub can_restock: bool,
 }
 
 impl PluginGui {

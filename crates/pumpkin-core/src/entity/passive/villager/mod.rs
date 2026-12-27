@@ -342,6 +342,61 @@ pub struct VillagerEntity {
     pub self_weak: std::sync::Mutex<Option<Weak<Self>>>,
 }
 
+/// Reads the recipes of a merchant as they are saved. Those that are not valid are left out.
+#[must_use]
+pub fn offers_from_nbt(
+    recipes: &[pumpkin_nbt::tag::NbtTag],
+) -> Vec<pumpkin_protocol::java::client::play::MerchantOffer> {
+    let mut offers = Vec::with_capacity(recipes.len());
+    for tag in recipes {
+        if let Some(recipe) = tag.extract_compound() {
+            let buy = recipe
+                .get_compound("buy")
+                .and_then(ItemStack::read_item_stack);
+            // TODO(buyB): duplicated in `villager/mod.rs` and `wandering_trader.rs`;
+            // unify into one trade-recipe codec shared by `Villager` and `WanderingTrader`.
+            // A `buyB` that is present but invalid rejects the recipe, like a failed vanilla codec decode.
+            let buy_b = recipe.get("buyB").map_or(Some(None), |cost_b| {
+                cost_b
+                    .extract_compound()
+                    .and_then(ItemStack::read_item_stack)
+                    .map(Some)
+            });
+            let sell_item = recipe
+                .get_compound("sell")
+                .and_then(ItemStack::read_item_stack);
+
+            if let (Some(buy), Some(sell_item), Some(buy_b)) = (buy, sell_item, buy_b)
+                && !buy.is_empty()
+                && !sell_item.is_empty()
+                && buy_b.as_ref().is_none_or(|stack| !stack.is_empty())
+            {
+                let uses = recipe.get_int("uses").unwrap_or(0);
+                let max_uses = recipe.get_int("maxUses").unwrap_or(4);
+                let reward_exp = recipe.get_bool("rewardExp").unwrap_or(true);
+                let xp = recipe.get_int("xp").unwrap_or(1);
+                let price_multiplier = recipe.get_float("priceMultiplier").unwrap_or(0.0);
+                let special_price = recipe.get_int("specialPrice").unwrap_or(0);
+                let demand = recipe.get_int("demand").unwrap_or(0);
+
+                offers.push(pumpkin_protocol::java::client::play::MerchantOffer {
+                    base_cost_a: buy.into(),
+                    output: sell_item.into(),
+                    cost_b: buy_b.map(Into::into),
+                    reward_exp,
+                    uses,
+                    max_uses,
+                    xp,
+                    special_price,
+                    price_multiplier,
+                    demand,
+                });
+            }
+        }
+    }
+    offers
+}
+
 impl VillagerEntity {
     fn bedrock_metadata(data: VillagerData, xp: i32) -> SyncedActorDataList {
         const PROFESSIONS: [i32; 15] = [0, 8, 11, 6, 7, 1, 2, 4, 12, 5, 13, 14, 3, 10, 9];
@@ -1671,52 +1726,7 @@ impl Mob for VillagerEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             offers.clear();
-            for tag in recipes {
-                if let Some(recipe) = tag.extract_compound() {
-                    let buy = recipe
-                        .get_compound("buy")
-                        .and_then(ItemStack::read_item_stack);
-                    // TODO(buyB): duplicated in `villager/mod.rs` and `wandering_trader.rs`;
-                    // unify into one trade-recipe codec shared by `Villager` and `WanderingTrader`.
-                    // A `buyB` that is present but invalid rejects the recipe, like a failed vanilla codec decode.
-                    let buy_b = recipe.get("buyB").map_or(Some(None), |cost_b| {
-                        cost_b
-                            .extract_compound()
-                            .and_then(ItemStack::read_item_stack)
-                            .map(Some)
-                    });
-                    let sell_item = recipe
-                        .get_compound("sell")
-                        .and_then(ItemStack::read_item_stack);
-
-                    if let (Some(buy), Some(sell_item), Some(buy_b)) = (buy, sell_item, buy_b)
-                        && !buy.is_empty()
-                        && !sell_item.is_empty()
-                        && buy_b.as_ref().is_none_or(|stack| !stack.is_empty())
-                    {
-                        let uses = recipe.get_int("uses").unwrap_or(0);
-                        let max_uses = recipe.get_int("maxUses").unwrap_or(4);
-                        let reward_exp = recipe.get_bool("rewardExp").unwrap_or(true);
-                        let xp = recipe.get_int("xp").unwrap_or(1);
-                        let price_multiplier = recipe.get_float("priceMultiplier").unwrap_or(0.0);
-                        let special_price = recipe.get_int("specialPrice").unwrap_or(0);
-                        let demand = recipe.get_int("demand").unwrap_or(0);
-
-                        offers.push(pumpkin_protocol::java::client::play::MerchantOffer {
-                            base_cost_a: buy.into(),
-                            output: sell_item.into(),
-                            cost_b: buy_b.map(Into::into),
-                            reward_exp,
-                            uses,
-                            max_uses,
-                            xp,
-                            special_price,
-                            price_multiplier,
-                            demand,
-                        });
-                    }
-                }
-            }
+            offers.extend(offers_from_nbt(recipes));
         }
 
         // Inventory

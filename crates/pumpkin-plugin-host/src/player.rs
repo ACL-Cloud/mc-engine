@@ -45,6 +45,7 @@ use pumpkin_data::{
 use pumpkin_inventory::{
     Clearable, Inventory as CoreInventory,
     generic_container_screen_handler::GenericContainerScreenHandler,
+    merchant::merchant_screen_handler::MerchantScreenHandler,
     player::{
         ender_chest_inventory::EnderChestInventory,
         player_inventory::PlayerInventory as CorePlayerInventory,
@@ -78,9 +79,9 @@ use pumpkin_protocol::{
         },
         play::{
             CAddResourcePack, CClearTitle, CCustomChatCompletions, CCustomPayload, CDeleteChat,
-            CEntitySoundEffect, CEntityStatus, CParticle, CPlayClearDialog, CPlayShowDialog,
-            CPlayerLookAt, CRemoveResourcePack, CSetBlockDestroyStage, CSetContainerSlot,
-            CSetEquipment,
+            CEntitySoundEffect, CEntityStatus, CMerchantOffers, CParticle, CPlayClearDialog,
+            CPlayShowDialog, CPlayerLookAt, CRemoveResourcePack, CSetBlockDestroyStage,
+            CSetContainerSlot, CSetEquipment,
         },
     },
 };
@@ -1936,7 +1937,7 @@ impl Player {
         reason = "The v0.2 WIT signature takes an owned gui handle"
     )]
     pub fn open_gui(&self, gui_ref: Gui) {
-        let (window_type, inventory, allow_grab_items, allow_put_items, title) = {
+        let (window_type, inventory, allow_grab_items, allow_put_items, title, merchant) = {
             let gui = gui_ref.blocking_lock();
             (
                 gui.window_type,
@@ -1944,10 +1945,30 @@ impl Player {
                 gui.allow_grab_items,
                 gui.allow_put_items,
                 gui.title.clone(),
+                gui.merchant.clone(),
             )
         };
         self.0.increment_screen_handler_sync_id();
         let sync_id = self.0.screen_handler_sync_id.load(Ordering::Relaxed);
+        if let Some(merchant) = merchant {
+            let handler = MerchantScreenHandler::new(
+                sync_id,
+                self.0.inventory(),
+                inventory,
+                merchant.offers.clone(),
+            );
+            self.0
+                .open_handled_screen_direct(Arc::new(Mutex::new(handler)), &title);
+            self.0.try_send_client_packet(&CMerchantOffers::new(
+                VarInt(i32::from(sync_id)),
+                merchant.offers,
+                VarInt(merchant.level),
+                VarInt(merchant.experience),
+                merchant.show_progress,
+                merchant.can_restock,
+            ));
+            return;
+        }
         let screen_handler: Arc<Mutex<dyn ScreenHandler>> =
             Arc::new(Mutex::new(PluginScreenHandler::new(
                 sync_id,

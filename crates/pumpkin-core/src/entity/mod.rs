@@ -508,7 +508,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Reads changed data into an entity of the world, and shows its viewers the difference.
     fn change_nbt(&self, nbt: &NbtCompound) {
+        let spawned_with = self.java_spawn_data();
         self.read_nbt_non_mut(nbt);
+        // The block of a falling block and the side of a frame are only told when the entity appears.
+        if self.java_spawn_data() != spawned_with {
+            let world = self.get_entity().world.load();
+            let tracker = &world.entity_tracker;
+            if let Some(tracked) = tracker.get_tracked_entity(self.get_entity().entity_id) {
+                tracker.respawn_entity(&tracked.entity, &world);
+            }
+        }
         match self.get_mob() {
             Some(mob) => mob.mob_init_data_tracker(),
             None => self.init_data_tracker(),
