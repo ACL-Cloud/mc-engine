@@ -99,7 +99,7 @@ impl LivingEntityHandle {
 
     pub fn set_health(&self, health: f32) {
         if let Some(living) = self.0.get_living_entity() {
-            living.health.store(health);
+            living.set_health(health);
         }
     }
 
