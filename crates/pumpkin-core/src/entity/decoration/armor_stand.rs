@@ -1,6 +1,7 @@
 use pumpkin_data::block_state::PistonBehavior;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
+use super::display::Vector3fSerializer;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::item_stack::ItemStack;
@@ -12,6 +13,7 @@ use pumpkin_data::{
     item::Item,
     sound::{Sound, SoundCategory},
     tag::{self, Taggable},
+    tracked_data,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
@@ -153,6 +155,32 @@ impl ArmorStandEntity {
         };
         self.armor_stand_flags.store(new_value, Ordering::Relaxed);
         self.update_dimensions();
+        self.sync_flags();
+    }
+
+    fn sync_flags(&self) {
+        self.get_entity().set_synced_data(
+            tracked_data::armor_stand::DATA_CLIENT_FLAGS,
+            self.armor_stand_flags.load(Ordering::Relaxed),
+        );
+    }
+
+    fn sync_pose(&self) {
+        use tracked_data::armor_stand as data;
+        let pose = self.rotation.load();
+        for (field, angle) in [
+            (data::DATA_HEAD_POSE, pose.head),
+            (data::DATA_BODY_POSE, pose.body),
+            (data::DATA_LEFT_ARM_POSE, pose.left_arm),
+            (data::DATA_RIGHT_ARM_POSE, pose.right_arm),
+            (data::DATA_LEFT_LEG_POSE, pose.left_leg),
+            (data::DATA_RIGHT_LEG_POSE, pose.right_leg),
+        ] {
+            self.get_entity().set_synced_data(
+                field,
+                Vector3fSerializer(angle.pitch, angle.yaw, angle.roll),
+            );
+        }
     }
 
     /// Vanilla `ArmorStand.getDefaultDimensions`: a marker has no size, a small stand half.
@@ -204,6 +232,7 @@ impl ArmorStandEntity {
 
     pub fn unpack_rotation(&self, packed: &PackedRotation) {
         self.rotation.store(packed.to_owned());
+        self.sync_pose();
     }
 
     fn break_and_drop_items(&self) {
@@ -294,9 +323,7 @@ impl EntityBase for ArmorStandEntity {
         let mut flags = 0u8;
         // ...
 
-        if let Some(invisible) = nbt.get_bool("Invisible")
-            && invisible
-        {
+        if let Some(invisible) = nbt.get_bool("Invisible") {
             self.get_entity().set_invisible(invisible);
         }
 
@@ -333,6 +360,11 @@ impl EntityBase for ArmorStandEntity {
             let packed: PackedRotation = pose_tag.clone().into();
             self.unpack_rotation(&packed);
         }
+    }
+
+    fn init_data_tracker(&self) {
+        self.sync_flags();
+        self.sync_pose();
     }
 
     fn get_entity(&self) -> &Entity {

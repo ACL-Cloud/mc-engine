@@ -951,7 +951,7 @@ impl EntityHandle {
         let mut nbt = NbtCompound::new();
         self.0.write_nbt(&mut nbt);
         nbt.merge(&changes);
-        self.0.read_nbt_non_mut(&nbt);
+        self.0.change_nbt(&nbt);
         Ok(())
     }
 

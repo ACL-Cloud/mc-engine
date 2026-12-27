@@ -514,16 +514,20 @@ impl LivingEntity {
         } else {
             0.8
         };
-        let mut max_health: f32 = 20.0; // Overridden by attribute base below
+        let max_health = entity
+            .entity_type
+            .attributes
+            .iter()
+            .find(|(attribute, _)| attribute.id == Attributes::MAX_HEALTH.id)
+            .map_or(20.0, |(_, base)| *base as f32);
+        // Vanilla sets the health in the constructor, so viewers get it with the entity.
+        entity.set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, max_health);
         Self {
             // Populate local attribute instances from the default registry and get initial vars
             attributes: {
                 let mut m = FxHashMap::default();
 
                 for (attr, base) in entity.entity_type.attributes {
-                    if attr.id == Attributes::MAX_HEALTH.id {
-                        max_health = *base as f32;
-                    }
                     m.insert(attr.id, AttributeInstance::new(*base));
                 }
                 std::sync::RwLock::new(m)

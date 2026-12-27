@@ -505,6 +505,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             entity.send_bedrock_actor_data(&bedrock_meta);
         }
     }
+
+    /// Reads changed data into an entity of the world, and shows its viewers the difference.
+    fn change_nbt(&self, nbt: &NbtCompound) {
+        self.read_nbt_non_mut(nbt);
+        match self.get_mob() {
+            Some(mob) => mob.mob_init_data_tracker(),
+            None => self.init_data_tracker(),
+        }
+    }
+
     fn set_variant_name(&self, _name: &str) {}
     fn apply_implicit_component(
         &self,

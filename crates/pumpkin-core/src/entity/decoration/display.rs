@@ -497,8 +497,8 @@ impl DisplayEntity {
 
         let brightness = self.brightness.load(Ordering::Relaxed);
         if brightness != -1 {
-            let block = brightness & 0xF;
-            let sky = (brightness >> 4) & 0xF;
+            let block = (brightness >> 4) & 0xF;
+            let sky = (brightness >> 20) & 0xF;
             let mut b_compound = NbtCompound::new();
             b_compound.put_int("block", block);
             b_compound.put_int("sky", sky);
@@ -608,12 +608,13 @@ impl DisplayEntity {
             self.billboard.store(mode, Ordering::Relaxed);
         }
 
-        if let Some(b) = nbt.get_compound("brightness") {
-            let block = b.get_int("block").unwrap_or(0);
-            let sky = b.get_int("sky").unwrap_or(0);
-            self.brightness
-                .store((sky << 4) | (block & 0xF), Ordering::Relaxed);
-        }
+        // Vanilla `Brightness.pack`. No brightness follows the light of the world.
+        let brightness = nbt.get_compound("brightness").and_then(|b| {
+            let level = |name| b.get_int(name).filter(|level| (0..=15).contains(level));
+            Some((level("block")? << 4) | (level("sky")? << 20))
+        });
+        self.brightness
+            .store(brightness.unwrap_or(-1), Ordering::Relaxed);
 
         if let Some(transform) = nbt.get_compound("transformation") {
             if let Some(t_list) = transform.get_list("translation")
@@ -860,15 +861,13 @@ impl EntityBase for ItemDisplayEntity {
             };
             self.item_display.store(mode, Ordering::Relaxed);
         }
-        if let Some(item) = nbt
+        *self
+            .item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
             .get_compound("item")
             .and_then(ItemStack::read_item_stack)
-        {
-            *self
-                .item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = item;
-        }
+            .unwrap_or_else(|| ItemStack::EMPTY.clone());
     }
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
