@@ -3,10 +3,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::chunk::io::{RegionFile, sync_file, write_file_atomically};
+use crate::chunk::io::RegionFile;
 use crate::chunk::{ChunkReadingError, ChunkWritingError};
 use bytes::{Buf, BufMut, Bytes};
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::{fs::write_atomic, math::vector2::Vector2};
 use tracing::{error, warn};
 use xxhash_rust::xxh64::xxh64;
 
@@ -319,8 +319,6 @@ pub struct LinearV2File {
     /// `None` marks a bucket with staged chunks, the only ones a flush compresses again.
     buckets: Vec<Option<CompressedBucket>>,
     staged: bool,
-    /// The file was written without a sync since the last sync.
-    unsynced: bool,
 }
 
 impl LinearV2File {
@@ -334,7 +332,6 @@ impl LinearV2File {
             chunks_data: vec![None; CHUNK_COUNT].into_boxed_slice(),
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
             staged: false,
-            unsynced: false,
         }
     }
 
@@ -495,7 +492,6 @@ impl LinearV2File {
             chunks_data,
             buckets,
             staged: false,
-            unsynced: false,
         })
     }
 }
@@ -562,12 +558,9 @@ impl RegionFile for LinearV2File {
         self.staged
     }
 
-    fn flush(&mut self, sync: bool) -> std::io::Result<()> {
+    /// Rewrites the whole file, which is only safe with a sync, so `_sync` changes nothing.
+    fn flush(&mut self, _sync: bool) -> std::io::Result<()> {
         if !self.staged {
-            if sync && self.unsynced {
-                sync_file(&self.path)?;
-                self.unsynced = false;
-            }
             return Ok(());
         }
         for bucket_idx in 0..self.buckets.len() {
@@ -615,9 +608,8 @@ impl RegionFile for LinearV2File {
         }
         out.extend_from_slice(&SIGNATURE);
 
-        write_file_atomically(&self.path, &out, sync)?;
+        write_atomic(&self.path, &out)?;
         self.staged = false;
-        self.unsynced = !sync;
         Ok(())
     }
 }
@@ -670,10 +662,10 @@ mod tests {
         file.flush(false).unwrap();
         file.stage_chunk(0, fake_nbt(2));
 
-        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        std::fs::create_dir(path.with_extension("linear.tmp")).unwrap();
         assert!(file.flush(false).is_err());
         assert!(file.has_staged());
-        std::fs::remove_dir(path.with_extension("tmp")).unwrap();
+        std::fs::remove_dir(path.with_extension("linear.tmp")).unwrap();
         file.flush(true).unwrap();
 
         let reopened = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
@@ -716,19 +708,6 @@ mod tests {
             file.read_chunk(CHUNK_COUNT - 1).unwrap().unwrap(),
             fake_nbt(3)
         );
-    }
-
-    #[test]
-    fn sync_flush_syncs_an_unsynced_write() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("r.0.0.linear");
-        let mut file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
-        file.stage_chunk(0, fake_nbt(1));
-        file.flush(false).unwrap();
-
-        // The sync opens the written file, so it fails once the file is gone.
-        std::fs::remove_file(&path).unwrap();
-        assert!(file.flush(true).is_err());
     }
 
     #[test]

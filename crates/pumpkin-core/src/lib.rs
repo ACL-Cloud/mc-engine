@@ -159,6 +159,9 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
         let console_filter = filter_fn(|metadata| metadata.target() != FILE_ONLY_TARGET);
         let fmt_layer = fmt::layer()
             .with_writer(std::sync::Mutex::new(logger))
+            // It reports them with `eprintln!`, which panics when a full disk or a closed pipe is the
+            // very error to report.
+            .log_internal_errors(false)
             .with_ansi(advanced_config.logging.color)
             .with_ansi_sanitization(false)
             .with_target(advanced_config.logging.target)

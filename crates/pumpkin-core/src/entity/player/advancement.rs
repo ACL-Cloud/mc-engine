@@ -15,6 +15,7 @@ use pumpkin_protocol::bedrock::server::text::SText;
 use pumpkin_protocol::java::client::play::{
     CSelectAdvancementsTab, CSystemChatMessage, CUpdateAdvancements,
 };
+use pumpkin_util::fs::write_atomic;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::translation::Locale;
@@ -24,7 +25,6 @@ use std::fs::read;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::error;
 use uuid::Uuid;
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
@@ -450,17 +450,12 @@ impl PlayerAdvancement {
         let Some(json) = self.serialize_for_save()? else {
             return Ok(());
         };
-        let Some(parent) = self.path.parent() else {
-            return Ok(());
-        };
-        if let Err(e) = tokio::fs::create_dir_all(parent).await {
-            error!("Failed to create player advancement directory : {e}");
-            return Err(AdvancementDataError::Io(e));
-        }
-        tokio::fs::write(&self.path, json)
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || write_atomic(&path, json.as_bytes()))
             .await
-            .map_err(AdvancementDataError::Io)?;
-        Ok(())
+            .map_err(std::io::Error::other)
+            .flatten()
+            .map_err(AdvancementDataError::Io)
     }
 
     /// Loads the player's advancement progress from disk.

@@ -399,31 +399,39 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         &self,
         mut entries: Vec<Arc<RegionEntry<R, D>>>,
         sync: bool,
-    ) -> Vec<Arc<RegionEntry<R, D>>> {
+    ) -> (Vec<Arc<RegionEntry<R, D>>>, Result<(), ChunkWritingError>) {
         if entries.is_empty() {
-            return entries;
+            return (entries, Ok(()));
         }
-        join_all(entries.iter().map(|entry| async {
-            if let Err(err) = entry.save_pending(self.config.clone()).await {
-                error!("Failed saving pending chunks: {err}");
-            }
+        let saved = join_all(entries.iter().map(|entry| async {
+            entry
+                .save_pending(self.config.clone())
+                .await
+                .inspect_err(|err| error!("Failed saving pending chunks: {err}"))
         }))
-        .await;
-        run_io(move || {
+        .await
+        .into_iter()
+        .find(Result::is_err)
+        .unwrap_or(Ok(()));
+        let (flushed, written) = run_io(move || {
+            let mut result = Ok(());
             entries.retain(|entry| match entry.flush(sync, !sync) {
                 Ok(()) => sync,
                 Err(err) => {
                     error!("Failed writing region file: {err}");
+                    result = Err(ChunkWritingError::IoError(err));
                     false
                 }
             });
-            entries
+            (entries, result)
         })
         .await
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|err| {
             error!("Region flush task failed");
-            Vec::new()
-        })
+            let err = std::io::Error::other(err.to_string());
+            (Vec::new(), Err(ChunkWritingError::IoError(err)))
+        });
+        (flushed, saved.and(written))
     }
 }
 
@@ -561,14 +569,16 @@ where
     }
 
     async fn flush_due(&self) {
-        self.flush_entries(self.entries(), false).await;
-        let flushed = self.flush_entries(self.eviction_candidates(), true).await;
+        // Failures are logged, and their chunks wait for the next save.
+        let _ = self.flush_entries(self.entries(), false).await;
+        let (flushed, _) = self.flush_entries(self.eviction_candidates(), true).await;
         self.close_flushed(flushed);
     }
 
-    async fn flush_all(&self) {
-        let flushed = self.flush_entries(self.entries(), true).await;
+    async fn flush_all(&self) -> Result<(), ChunkWritingError> {
+        let (flushed, result) = self.flush_entries(self.entries(), true).await;
         self.close_flushed(flushed);
+        result
     }
 
     async fn is_chunk_generated(&self, folder: &LevelFolder, coord: Vector2<i32>) -> bool {
@@ -750,7 +760,7 @@ where
         }
     }
 
-    async fn flush_all(&self) {
+    async fn flush_all(&self) -> Result<(), ChunkWritingError> {
         match self {
             Self::Linear(io) => io.flush_all().await,
             Self::Anvil(io) => io.flush_all().await,
@@ -874,22 +884,22 @@ mod tests {
         };
 
         save(0).await.unwrap();
-        let flushed = manager.flush_entries(manager.entries(), true).await;
+        let (flushed, _) = manager.flush_entries(manager.entries(), true).await;
         save(1).await.unwrap();
         manager.close_flushed(flushed);
         assert_eq!(manager.entries().len(), 1);
 
-        let flushed = manager.flush_entries(manager.entries(), true).await;
+        let (flushed, _) = manager.flush_entries(manager.entries(), true).await;
         assert!(manager.delete_chunk(&folder, Vector2::new(1, 0)).await);
         manager.close_flushed(flushed);
         assert_eq!(manager.entries().len(), 1);
 
-        manager.flush_all().await;
+        manager.flush_all().await.unwrap();
         assert!(manager.entries().is_empty());
     }
 
     #[tokio::test]
-    async fn failed_idle_sync_keeps_region_open_for_retry() {
+    async fn failed_idle_write_keeps_region_open_for_retry() {
         let dir = tempfile::TempDir::new().unwrap();
         let folder = folder(dir.path());
         let mut manager = ChunkFileManager::<LinearV2File, ChunkEntityData>::new(());
@@ -898,18 +908,18 @@ mod tests {
             .save_chunks(&folder, vec![(pos, Arc::new(entity_chunk(0)))])
             .await
             .unwrap();
-        // Write the staged chunk, as a periodic flush would once it is due.
-        manager.entries()[0].flush(false, false).unwrap();
         manager.created -= REGION_IDLE_TIMEOUT;
 
+        // A folder in place of the temporary file makes the write fail.
         let path = folder.entities_folder.join(LinearV2File::file_name(pos));
-        let moved = dir.path().join("moved");
-        std::fs::rename(&path, &moved).unwrap();
+        let blocker = path.with_extension("linear.tmp");
+        std::fs::create_dir_all(&blocker).unwrap();
         manager.flush_due().await;
         assert_eq!(manager.entries().len(), 1);
 
-        std::fs::rename(moved, path).unwrap();
-        manager.flush_due().await;
+        std::fs::remove_dir(blocker).unwrap();
+        manager.flush_all().await.unwrap();
+        assert!(path.is_file());
         assert!(manager.entries().is_empty());
     }
 
@@ -973,7 +983,7 @@ mod tests {
             vec![entity.clone()]
         );
         drop(chunk);
-        manager.flush_all().await;
+        manager.flush_all().await.unwrap();
 
         let reopened = AnvilRegion::open(&entities.join("r.0.0.mca"), Vector2::new(0, 0)).unwrap();
         let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
@@ -1007,7 +1017,7 @@ mod tests {
         assert!(chunks[1].is_dirty());
         chunks[1].fail.store(false, Ordering::Relaxed);
         drop(chunks);
-        manager.flush_all().await;
+        manager.flush_all().await.unwrap();
         let region = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
         assert!(region.read_chunk(1).unwrap().is_some());
     }
@@ -1075,7 +1085,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            manager.flush_all().await;
+            manager.flush_all().await.unwrap();
 
             bad.set_custom_data("plugin", "note", NbtTag::String("x".repeat(65_536).into()));
             good.set_custom_data("plugin", "note", NbtTag::String("v2".into()));
@@ -1090,7 +1100,7 @@ mod tests {
                 Err(ChunkWritingError::ChunkSerializingError(_))
             ));
             assert!(bad.is_dirty());
-            manager.flush_all().await;
+            assert!(manager.flush_all().await.is_err());
 
             let path = folder.region_folder.join(R::file_name(Vector2::new(0, 0)));
             let reopened = R::open(&path, Vector2::new(0, 0)).unwrap();

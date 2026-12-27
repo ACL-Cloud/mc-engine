@@ -1,4 +1,5 @@
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::write_gzip_compound_tag_to_bytes};
+use pumpkin_util::fs::write_atomic;
 use std::fs::{File, create_dir_all};
 use std::io;
 use std::path::PathBuf;
@@ -103,6 +104,12 @@ impl PlayerDataStorage {
             }
             Err(e) => {
                 error!("Failed to read player data for {uuid}: {e}");
+                // The next save replaces the file, so keep what is left of it for a repair.
+                let aside = path.with_extension(format!("dat_corrupted_{}", Uuid::new_v4()));
+                match std::fs::copy(&path, &aside) {
+                    Ok(_) => error!("Kept a copy of it at {}", aside.display()),
+                    Err(e) => error!("Failed to keep a copy of it: {e}"),
+                }
                 Err(PlayerDataError::Nbt(e.to_string()))
             }
         }
@@ -129,22 +136,42 @@ impl PlayerDataStorage {
 
         let path = self.get_player_data_path(uuid);
 
-        // Ensure parent directory exists
-        if let Some(parent) = path.parent()
-            && let Err(e) = create_dir_all(parent)
-        {
-            error!("Failed to create player data directory for {uuid}: {e}");
-            return Err(PlayerDataError::Io(e));
-        }
-
         let bytes = write_gzip_compound_tag_to_bytes(data).map_err(|e| {
             error!("Failed to serialize player data for {uuid}: {e}");
             PlayerDataError::Nbt(e.to_string())
         })?;
-        std::fs::write(path, bytes).inspect_err(|e| {
+        write_atomic(&path, &bytes).inspect_err(|e| {
             error!("Failed to write player data for {uuid}: {e}");
         })?;
         debug!("Saved player data for {uuid} to disk");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_file_is_kept_before_the_next_save_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = PlayerDataStorage::new(dir.path(), true);
+        let uuid = Uuid::from_u128(7);
+        let mut data = NbtCompound::new();
+        data.put_int("XpLevel", 30);
+        storage.save_player_data(&uuid, data.clone()).unwrap();
+        let path = storage.get_player_data_path(&uuid);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.truncate(bytes.len() / 2);
+        std::fs::write(&path, &bytes).unwrap();
+
+        assert!(storage.load_player_data(&uuid).is_err());
+        storage.save_player_data(&uuid, data).unwrap();
+        assert!(storage.load_player_data(&uuid).unwrap().0);
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| std::fs::read(entry.unwrap().path()).ok())
+            .any(|content| content == bytes);
+        assert!(kept);
     }
 }

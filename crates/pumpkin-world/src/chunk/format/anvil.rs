@@ -2,7 +2,10 @@ use bytes::{Buf, BufMut, Bytes};
 use flate2::read::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use lz4_java_wrc::Context;
 use pumpkin_config::chunk::AnvilChunkConfig;
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::{
+    fs::{create_dir_all_synced, sync_dir, write_atomic},
+    math::vector2::Vector2,
+};
 use rustc_hash::FxHashMap;
 use std::{
     fs::{File, OpenOptions},
@@ -15,7 +18,7 @@ use tracing::warn;
 use crate::chunk::{
     ChunkParsingError, ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     CompressionError,
-    io::{Dirtiable, RegionFile, read_exact_at, write_all_at, write_file_atomically},
+    io::{Dirtiable, RegionFile, read_exact_at, write_all_at},
 };
 
 /// The side size of a region in chunks (one region is 32x32 chunks)
@@ -414,9 +417,10 @@ fn epoch_seconds() -> u32 {
 
 /// An Anvil (`.mca`) region file.
 ///
-/// Only the header is kept in memory. A flush writes each staged chunk into free sectors, then
-/// the header, and frees the old sectors last, so a crash at any point leaves every chunk
-/// readable in either its old or its new version.
+/// Only the header is kept in memory. A flush writes each staged chunk into free sectors, syncs
+/// them, then writes the header. Replaced sectors stay reserved until a sync has put that header
+/// on disk, so a crash or a power cut at any point leaves every chunk readable in either its old
+/// or its new version.
 pub struct AnvilRegion {
     path: PathBuf,
     region: Vector2<i32>,
@@ -425,6 +429,9 @@ pub struct AnvilRegion {
     locations: Box<[u32]>,
     timestamps: Box<[u32]>,
     used_sectors: SectorBitmap,
+    /// Locations the header no longer names, still in `used_sectors` because the header on disk
+    /// may name them until the next sync.
+    replaced: Vec<u32>,
     staged: FxHashMap<usize, AnvilChunkData>,
     pending_external_deletes: Vec<PathBuf>,
     unsynced: bool,
@@ -442,8 +449,7 @@ impl AnvilRegion {
                 && let Some(file) = &self.file
             {
                 sync_file(file)?;
-                self.unsynced = false;
-                self.remove_pending_external_deletes();
+                self.header_synced();
             }
             return Ok(());
         }
@@ -464,7 +470,7 @@ impl AnvilRegion {
             let (record, count) = if chunk.sector_count() >= EXTERNAL_CHUNK_THRESHOLD {
                 let path = self.external_path(index);
                 // A later region sync only has the .mca handle, not this external payload.
-                write_file_atomically(&path, &chunk.compressed_data, true)?;
+                write_atomic(&path, &chunk.compressed_data)?;
                 stale_external.retain(|pending| pending != &path);
                 let mut stub = Vec::with_capacity(SECTOR_BYTES);
                 stub.put_u32(1);
@@ -515,6 +521,10 @@ impl AnvilRegion {
             write_all_at(file, &run, run_start)?;
         }
 
+        // The new header may only reach the disk after the chunks it points to. This also puts
+        // the previous header there, so nothing refers to the sectors freed before it.
+        sync_file(self.file()?)?;
+
         let old_locations = std::mem::replace(&mut self.locations, locations);
         let old_timestamps = std::mem::replace(&mut self.timestamps, timestamps);
         let header = self.header_bytes();
@@ -524,7 +534,7 @@ impl AnvilRegion {
             self.timestamps = old_timestamps;
             return Err(err);
         }
-        for location in freed {
+        for location in std::mem::replace(&mut self.replaced, freed) {
             used_sectors.set(sector_offset(location), sector_count(location), false);
         }
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
@@ -533,15 +543,21 @@ impl AnvilRegion {
         self.unsynced = true;
         if sync && let Some(file) = &self.file {
             sync_file(file)?;
-            self.unsynced = false;
-            self.remove_pending_external_deletes();
+            self.header_synced();
         }
         self.truncate_unused_tail();
         self.staged.clear();
         Ok(())
     }
 
-    fn remove_pending_external_deletes(&mut self) {
+    /// Gives up what only an older header still referred to.
+    fn header_synced(&mut self) {
+        self.unsynced = false;
+        for location in self.replaced.drain(..) {
+            self.used_sectors
+                .set(sector_offset(location), sector_count(location), false);
+        }
+        self.truncate_unused_tail();
         for path in self.pending_external_deletes.drain(..) {
             if let Err(err) = std::fs::remove_file(&path)
                 && err.kind() != std::io::ErrorKind::NotFound
@@ -611,15 +627,15 @@ impl AnvilRegion {
 
     fn file(&mut self) -> std::io::Result<&File> {
         if self.file.is_none() {
-            if let Some(parent) = self.path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+            create_dir_all_synced(parent)?;
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
                 .open(&self.path)?;
+            sync_dir(parent)?;
             self.file_len = file.metadata()?.len();
             self.file = Some(file);
         }
@@ -651,6 +667,7 @@ impl RegionFile for AnvilRegion {
             locations: vec![0; CHUNK_COUNT].into_boxed_slice(),
             timestamps: vec![0; CHUNK_COUNT].into_boxed_slice(),
             used_sectors: SectorBitmap::default(),
+            replaced: Vec::new(),
             staged: FxHashMap::default(),
             pending_external_deletes: Vec::new(),
             unsynced: false,
@@ -725,17 +742,11 @@ impl RegionFile for AnvilRegion {
                 self.timestamps[index] = old_timestamp;
                 return Err(err);
             }
-            self.used_sectors
-                .set(sector_offset(location), sector_count(location), false);
+            self.replaced.push(location);
             if is_external {
-                let ext_path = self.external_path(index);
-                if let Err(err) = std::fs::remove_file(&ext_path)
-                    && err.kind() != std::io::ErrorKind::NotFound
-                {
-                    warn!("Failed to remove {}: {err}", ext_path.display());
-                }
+                self.pending_external_deletes
+                    .push(self.external_path(index));
             }
-            self.truncate_unused_tail();
             self.unsynced = true;
         } else {
             self.used_sectors
@@ -830,8 +841,8 @@ pub trait SingleChunkDataSerializer: Send + Sync + Sized + Dirtiable + 'static {
 #[cfg(test)]
 mod tests {
     use super::{
-        AnvilChunkData, AnvilRegion, CHUNK_COUNT, Compression, CompressionError, SECTOR_BYTES,
-        SectorBitmap, sector_count, sector_offset,
+        AnvilChunkData, AnvilRegion, CHUNK_COUNT, Compression, CompressionError, HEADER_BYTES,
+        SECTOR_BYTES, SectorBitmap, sector_count, sector_offset,
     };
     use crate::chunk::io::RegionFile;
     use bytes::{BufMut, Bytes, BytesMut};
@@ -1027,10 +1038,10 @@ mod tests {
                 .map(|raw| AnvilRegion::decode_chunk(raw).unwrap());
             assert_eq!(read.as_ref(), nbt.as_ref(), "chunk {index}");
         }
-        // Without reuse six rounds would need six times the live data.
+        // Three versions of each chunk stay: the live one and those named by the last two headers.
         let live: u64 = expected.iter().flatten().map(|nbt| nbt.len() as u64).sum();
         assert!(
-            file_len < live * 3,
+            file_len < live * 4,
             "file {file_len} bytes for {live} live bytes"
         );
     }
@@ -1141,5 +1152,67 @@ mod tests {
         let record = chunk.to_record();
         assert_eq!(record.len(), SECTOR_BYTES);
         assert_eq!(&record[..8], &[0, 0, 0, 4, 2, 1, 2, 3]);
+    }
+
+    /// A power cut keeps what was synced and any part of what was not. Whatever part that is,
+    /// a chunk must read as its old or its new version.
+    #[test]
+    fn a_power_cut_between_syncs_loses_no_chunk() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.mca");
+        let cut = dir.path().join("cut.mca");
+        let config = AnvilChunkConfig::default();
+        let mut region = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+        let mut on_disk = Vec::new();
+        for version in 1..=8u64 {
+            region.stage_chunk(
+                0,
+                AnvilRegion::encode_chunk(noise(version, 100), &config).unwrap(),
+            );
+            region.stage_chunk(
+                version as usize,
+                AnvilRegion::encode_chunk(noise(100 + version, 100), &config).unwrap(),
+            );
+            // The disk before each sync, and what the file cache holds on top of it.
+            let mut synced = Vec::new();
+            {
+                let states = std::cell::RefCell::new(&mut synced);
+                region
+                    .flush_with_sync(version % 3 == 0, |file| {
+                        states.borrow_mut().push(std::fs::read(&path).unwrap());
+                        file.sync_data()
+                    })
+                    .unwrap();
+            }
+            let syncs = synced.len();
+            synced.push(std::fs::read(&path).unwrap());
+            for (step, after) in synced.into_iter().enumerate() {
+                // Only a header that reached the disk makes a chunk durable.
+                let durable = on_disk
+                    .get(..HEADER_BYTES)
+                    .is_some_and(|header| header.iter().any(|byte| *byte != 0));
+                // The header arrives without the data, or the data without the header.
+                for header_first in [true, false] {
+                    let mut state = on_disk.clone();
+                    state.resize(after.len().max(on_disk.len()), 0);
+                    if header_first {
+                        let header = HEADER_BYTES.min(after.len());
+                        state[..header].copy_from_slice(&after[..header]);
+                    } else if after.len() > HEADER_BYTES {
+                        state[HEADER_BYTES..after.len()].copy_from_slice(&after[HEADER_BYTES..]);
+                    }
+                    if durable {
+                        std::fs::write(&cut, &state).unwrap();
+                        let reopened = AnvilRegion::open(&cut, Vector2::new(0, 0)).unwrap();
+                        let raw = reopened.read_chunk(0).unwrap().unwrap();
+                        let nbt = AnvilRegion::decode_chunk(raw).unwrap();
+                        assert!((1..=version).any(|old| nbt == noise(old, 100)));
+                    }
+                }
+                if step < syncs {
+                    on_disk = after;
+                }
+            }
+        }
     }
 }

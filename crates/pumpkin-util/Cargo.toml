@@ -28,6 +28,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 criterion = { workspace = true, features = ["html_reports"] }
+tempfile.workspace = true
 
 [features]
 default = []
