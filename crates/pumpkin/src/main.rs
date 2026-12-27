@@ -80,8 +80,19 @@ async fn main() {
     }
 }
 
+/// Where huge pages are always on, the kernel puts back, filled with zeros, the memory the
+/// allocator returned: a server went from 156 to 650 MB in the eight minutes after its players left.
+#[cfg(target_os = "linux")]
+fn disable_huge_pages() {
+    // SAFETY: This option only takes integers and touches no memory of the process.
+    // A kernel that refuses it only costs memory.
+    let _ = unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) };
+}
+
 fn initialize_runtime() {
     let _ = MAIN_THREAD.set(thread::current().id());
+    #[cfg(target_os = "linux")]
+    disable_huge_pages();
 
     // reqwest uses `rustls-no-provider`, so install AWS-LC before creating clients.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -304,4 +315,14 @@ fn setup_sighandler() -> io::Result<()> {
     });
 
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn the_process_runs_without_huge_pages() {
+        super::disable_huge_pages();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        assert!(status.contains("THP_enabled:\t0"), "{status}");
+    }
 }
