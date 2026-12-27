@@ -3088,6 +3088,18 @@ interface event {
         cancelled: bool
     }
 
+    /// Play packets on their way to one player, shown together: asking once per packet costs a wait
+    /// per packet, which a busy connection cannot afford.
+    record packets-sent-event {
+        player: player,
+        packets: list<raw-packet>,
+        /// For each packet how many of `replacements` go in its place, 0 to drop it. A packet with a
+        /// negative number or none goes as it is.
+        replaced: list<s32>,
+        /// What goes in place of the replaced packets, in the client's format and in their order.
+        replacements: list<raw-packet>
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -3374,6 +3386,7 @@ interface event {
         raid-stop,
         raid-trigger,
         lightning-strike,
+        packets-sent,
     }
 
     resource event {
@@ -4234,5 +4247,8 @@ interface event {
 
         get-lightning-strike: func() -> result<lightning-strike-event>;
         set-lightning-strike: func(data: lightning-strike-event) -> result;
+
+        get-packets-sent: func() -> result<packets-sent-event>;
+        set-packets-sent: func(data: packets-sent-event) -> result;
     }
 }

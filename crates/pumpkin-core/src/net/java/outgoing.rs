@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
-    Arc,
+    Arc, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
 };
 use std::time::Duration;
@@ -15,6 +15,7 @@ use bytes::Bytes;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
     MAX_PACKET_SIZE, PacketEncodeError,
+    ser::NetworkReadExt,
     java::{
         client::play::CChunkBatchEnd,
         packet_encoder::{TCPNetworkEncoder, serialize_packet},
@@ -29,7 +30,10 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
+use crate::entity::player::Player;
 use crate::net::{MAX_PENDING_BYTES, decrement_pending_bytes};
+use crate::plugin::server::packet::PacketsSentEvent;
+use crate::server::Server;
 
 /// Max wait for the disconnect flush (`kick_explicit`, writer drain on close).
 pub const DISCONNECT_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -92,6 +96,111 @@ type TransformFuture = Pin<Box<dyn Future<Output = Transformed> + Send>>;
 /// plugin call (`PacketSentEvent`) never blocks the code that queued the
 /// packet. That code is often the tick, holding world locks.
 pub type Transform = Box<dyn FnOnce(Bytes) -> TransformFuture + Send>;
+
+/// What plugins put in the place of a packet. `None`: it goes as it is.
+type Replacement = Option<Vec<(i32, Bytes)>>;
+
+/// Answers of plugins to packets they were shown before their turn (`PacketsSentEvent`).
+#[derive(Default)]
+pub(super) struct ShownAhead {
+    viewer: OnceLock<(Weak<Player>, Weak<Server>)>,
+    /// By the address of the packet's bytes, in the order of the packets.
+    answers: std::sync::Mutex<VecDeque<(usize, Replacement)>>,
+}
+
+impl ShownAhead {
+    const MAX_PACKETS: usize = 64;
+    const MAX_BYTES: usize = 512 * 1024;
+
+    pub(super) fn set_viewer(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        self.viewer
+            .get_or_init(|| (Arc::downgrade(player), Arc::downgrade(server)));
+    }
+
+    /// Asks the plugins about `packets`, one answer for each.
+    pub(super) async fn ask(
+        player: Arc<Player>,
+        server: &Arc<Server>,
+        packets: &[Bytes],
+    ) -> Vec<Replacement> {
+        let shown = packets
+            .iter()
+            .map(|data| {
+                let mut reader = data.as_ref();
+                let id = reader.get_var_int().map_or(-1, |id| id.0);
+                (id, data.slice(data.len() - reader.len()..))
+            })
+            .collect();
+        let event = PacketsSentEvent::new(player, shown);
+        let event = server.plugin_manager.fire(server, event).await;
+        let mut replacements = event.replacements.into_iter();
+        let mut answers: Vec<Replacement> = event
+            .replaced
+            .into_iter()
+            .map(|count| {
+                let count = usize::try_from(count).ok()?;
+                Some(replacements.by_ref().take(count).collect())
+            })
+            .collect();
+        answers.resize(packets.len(), None);
+        answers
+    }
+
+    /// The answer for `data`, if plugins saw it ahead. Answers to packets that were skipped go.
+    pub(super) fn take(&self, data: &Bytes) -> Option<Replacement> {
+        let mut answers = self
+            .answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = answers
+            .iter()
+            .position(|(address, _)| *address == data.as_ptr() as usize)?;
+        answers.drain(..=at).next_back().map(|(_, answer)| answer)
+    }
+
+    /// The first packets of the queue that plugins look at.
+    fn next<'a>(packets: impl Iterator<Item = &'a FramePacket>) -> Vec<Bytes> {
+        let mut bytes = 0;
+        packets
+            .filter(|packet| packet.transform.is_some())
+            .take(Self::MAX_PACKETS)
+            .take_while(|packet| {
+                bytes += packet.data.len();
+                bytes <= Self::MAX_BYTES
+            })
+            .map(|packet| packet.data.clone())
+            .collect()
+    }
+
+    /// Shows `data` to the plugins at once. Returns how many packets were taken care of.
+    async fn show(&self, data: Vec<Bytes>, ctx: &WriterCtx) -> usize {
+        let viewer = self
+            .viewer
+            .get()
+            .and_then(|(player, server)| Some((player.upgrade()?, server.upgrade()?)));
+        let Some((player, server)) = viewer.filter(|_| data.len() > 1) else {
+            return 1;
+        };
+        // A handler sending to this client cannot wait on its own writer.
+        let active = ActiveTransform::new(&ctx.in_transform);
+        let replaced = tokio::select! {
+            biased;
+            () = ctx.close_token.cancelled() => return 1,
+            replaced = Self::ask(player, &server, &data) => replaced,
+        };
+        drop(active);
+        let count = data.len();
+        *self
+            .answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = data
+            .iter()
+            .map(|data| data.as_ptr() as usize)
+            .zip(replaced)
+            .collect();
+        count
+    }
+}
 
 pub(in crate::net) struct ChunkBatch {
     started: AtomicBool,
@@ -490,6 +599,7 @@ struct WriterCtx {
     pending_bytes: Arc<AtomicUsize>,
     /// Set while a `Transform` runs. Shared with the client's `send_and_wait`.
     in_transform: Arc<AtomicBool>,
+    ahead: Arc<ShownAhead>,
     id: u64,
 }
 
@@ -645,12 +755,25 @@ fn drain_until_barrier(
 
 async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
     mut writer: TCPNetworkEncoder<W>,
-    packets: VecDeque<FramePacket>,
+    mut packets: VecDeque<FramePacket>,
     state: &mut FlushState,
     ctx: &WriterCtx,
 ) -> Option<TCPNetworkEncoder<W>> {
     let mut ready = VecDeque::with_capacity(packets.len());
-    for mut packet in packets {
+    // Packets of the queue that plugins were shown already.
+    let mut shown = 0usize;
+    while let Some(mut packet) = packets.pop_front() {
+        if packet.transform.is_some() {
+            if shown == 0 {
+                writer = write_ready_frames(writer, &mut ready, state, ctx).await?;
+                if !state.on_flush.is_empty() {
+                    state.flush_pending(&mut writer, ctx).await.ok()?;
+                }
+                let next = ShownAhead::next(std::iter::once(&packet).chain(&packets));
+                shown = ctx.ahead.show(next, ctx).await;
+            }
+            shown -= 1;
+        }
         // The writer resolves batch packets in order, even across flush barriers.
         if let Some(batch) = &packet.chunk_batch
             && !batch.prepare(&mut packet.data)
@@ -758,12 +881,14 @@ pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 's
     pending_bytes: Arc<AtomicUsize>,
     id: u64,
     in_transform: Arc<AtomicBool>,
+    ahead: Arc<ShownAhead>,
 ) {
     let ctx = WriterCtx {
         close_token,
         suspend_flushing,
         pending_bytes,
         in_transform,
+        ahead,
         id,
     };
     let mut state = FlushState::new();
@@ -999,6 +1124,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         )
         .await;
     }
@@ -1017,6 +1143,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         ))
     }
 
@@ -1070,6 +1197,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         )
         .await;
 
@@ -1134,6 +1262,7 @@ mod tests {
                 Arc::new(AtomicUsize::new(4)),
                 0,
                 in_transform.clone(),
+                Arc::new(ShownAhead::default()),
             ));
 
             entered_rx.await.unwrap();
@@ -1199,6 +1328,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         )
         .await;
 
@@ -1253,6 +1383,7 @@ mod tests {
                 pending.clone(),
                 0,
                 Arc::new(AtomicBool::new(false)),
+                Arc::new(ShownAhead::default()),
             )
             .await;
 
@@ -1322,6 +1453,7 @@ mod tests {
                 pending.clone(),
                 0,
                 Arc::new(AtomicBool::new(false)),
+                Arc::new(ShownAhead::default()),
             )
             .await;
 
@@ -1359,6 +1491,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         )
         .await;
 
@@ -1395,6 +1528,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         )
         .await;
         assert!(close.is_cancelled());
@@ -1435,6 +1569,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         )
         .await;
 
@@ -1471,6 +1606,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         )
         .await;
 
@@ -1501,6 +1637,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         )
         .await;
 
@@ -1546,6 +1683,7 @@ mod tests {
             Arc::new(AtomicUsize::new(1)),
             0,
             in_transform.clone(),
+            Arc::new(ShownAhead::default()),
         ));
 
         // The writer is now running this packet's own transform.
@@ -1602,6 +1740,7 @@ mod tests {
             Arc::new(AtomicUsize::new(1)),
             0,
             in_transform.clone(),
+            Arc::new(ShownAhead::default()),
         )
         .await;
 
@@ -1742,6 +1881,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         ));
 
         let (done_tx, done_rx) = oneshot::channel();
@@ -1784,6 +1924,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
         ));
 
         let (done_tx, mut done_rx) = oneshot::channel();

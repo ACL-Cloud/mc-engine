@@ -67,6 +67,33 @@ impl PacketSentEvent {
     }
 }
 
+/// Play packets on their way to one player, shown together: asking once per packet costs a wait
+/// per packet, which a busy connection cannot afford.
+#[derive(Event, Clone)]
+#[event(writeback = "selective")]
+pub struct PacketsSentEvent {
+    pub player: Arc<Player>,
+    pub packets: Vec<(i32, Bytes)>,
+    /// For each packet how many of `replacements` go in its place, 0 to drop it. A packet with a
+    /// negative number or none goes as it is.
+    #[event(writable)]
+    pub replaced: Vec<i32>,
+    /// What goes in place of the replaced packets, in the client's format and in their order.
+    #[event(writable)]
+    pub replacements: Vec<(i32, Bytes)>,
+}
+
+impl PacketsSentEvent {
+    pub const fn new(player: Arc<Player>, packets: Vec<(i32, Bytes)>) -> Self {
+        Self {
+            player,
+            packets,
+            replaced: Vec::new(),
+            replacements: Vec::new(),
+        }
+    }
+}
+
 /// A Java packet from a client below `CURRENT_MC_VERSION` before play, in the client's format.
 #[cancellable]
 #[derive(Event, Clone)]

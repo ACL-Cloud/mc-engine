@@ -70,8 +70,8 @@ pub mod versions;
 
 pub use chunk_data::{CChunkData, ChunkLightExt};
 use outgoing::{
-    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup, Transform,
-    Transformed, reserve_bytes, run_outgoing_packet_writer, wait_for_write,
+    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup, ShownAhead,
+    Transform, Transformed, reserve_bytes, run_outgoing_packet_writer, wait_for_write,
 };
 pub use versions::JavaVersions;
 
@@ -95,7 +95,7 @@ use crate::net::{
 };
 use crate::plugin::api::events::world::chunk_send::ChunkSend;
 use crate::plugin::player::player_custom_payload::PlayerCustomPayloadEvent;
-use crate::plugin::server::packet::PacketSentEvent;
+use crate::plugin::server::packet::{PacketSentEvent, PacketsSentEvent};
 use crate::{error::PumpkinError, server::Server};
 
 /// Packet id followed by its payload, as the outgoing writer expects it.
@@ -131,6 +131,8 @@ struct OutgoingEvent {
     player: Arc<Player>,
     server: Arc<Server>,
     current_version: bool,
+    /// Set when plugins ask for several packets at once.
+    ahead: Option<Arc<ShownAhead>>,
 }
 
 fn packet_sent_event(player: Arc<Player>, data: &Bytes) -> Option<PacketSentEvent> {
@@ -240,6 +242,7 @@ pub struct JavaClient {
     suspend_flushing: Arc<AtomicBool>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
+    shown_ahead: Arc<ShownAhead>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -297,6 +300,7 @@ impl JavaClient {
             above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
             writer_in_transform: Arc::new(AtomicBool::new(false)),
+            shown_ahead: Arc::default(),
         }
     }
 
@@ -708,14 +712,19 @@ impl JavaClient {
         let player = self.player.load_full();
         let player = player.as_ref().clone()?;
         let server = player.world().server.upgrade()?;
-        if !server.plugin_manager.has_handlers::<PacketSentEvent>() {
+        let several = server.plugin_manager.has_handlers::<PacketsSentEvent>();
+        if !several && !server.plugin_manager.has_handlers::<PacketSentEvent>() {
             return None;
+        }
+        if several {
+            self.shown_ahead.set_viewer(&player, &server);
         }
 
         Some(OutgoingEvent {
             player,
             server,
             current_version,
+            ahead: several.then(|| self.shown_ahead.clone()),
         })
     }
 
@@ -724,6 +733,33 @@ impl JavaClient {
         let outgoing = self.outgoing_event(observe)?;
         Some(Box::new(move |data| {
             Box::pin(async move {
+                if let Some(ahead) = outgoing.ahead {
+                    let replaced = match ahead.take(&data) {
+                        Some(replaced) => replaced,
+                        None => {
+                            let player = outgoing.player.clone();
+                            ShownAhead::ask(player, &outgoing.server, std::slice::from_ref(&data))
+                                .await
+                                .pop()
+                                .flatten()
+                        }
+                    };
+                    if let Some(packets) = replaced {
+                        let mut packets = packets
+                            .into_iter()
+                            .filter_map(|(id, payload)| frame_packet(id, &payload));
+                        // The current version gets its packet or none, the others are extras.
+                        let packet = if outgoing.current_version {
+                            None
+                        } else {
+                            packets.next()
+                        };
+                        return Transformed {
+                            packet,
+                            extras: packets.collect(),
+                        };
+                    }
+                }
                 let Some(event) = packet_sent_event(outgoing.player, &data) else {
                     return Transformed {
                         packet: Some(data),
@@ -1195,6 +1231,7 @@ impl JavaClient {
         let id = self.id;
         let suspend_flushing = self.suspend_flushing.clone();
         let in_transform = self.writer_in_transform.clone();
+        let ahead = self.shown_ahead.clone();
         self.spawn_task(async move {
             run_outgoing_packet_writer(
                 packet_receiver,
@@ -1204,6 +1241,7 @@ impl JavaClient {
                 pending_bytes,
                 id,
                 in_transform,
+                ahead,
             )
             .await;
         });

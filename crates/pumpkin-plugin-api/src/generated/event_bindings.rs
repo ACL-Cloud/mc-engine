@@ -241,6 +241,7 @@ event_kinds! {
         RaidSpawnWaveEvent => RaidSpawnWave, get_raid_spawn_wave, set_raid_spawn_wave;
         RaidTriggerEvent => RaidTrigger, get_raid_trigger, set_raid_trigger;
         LightningStrikeEvent => LightningStrike, get_lightning_strike, set_lightning_strike;
+        PacketsSentEvent => PacketsSent, get_packets_sent, set_packets_sent;
     }
     by_ref {
         ServerCommandEvent => ServerCommand, get_server_command, set_server_command;
