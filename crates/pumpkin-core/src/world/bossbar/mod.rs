@@ -27,6 +27,34 @@ pub enum BossbarColor {
 }
 
 impl BossbarColor {
+    /// `BossEvent.BossBarColor` by its name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "blue" => Self::Blue,
+            "green" => Self::Green,
+            "pink" => Self::Pink,
+            "purple" => Self::Purple,
+            "red" => Self::Red,
+            "white" => Self::White,
+            "yellow" => Self::Yellow,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pink => "pink",
+            Self::Blue => "blue",
+            Self::Red => "red",
+            Self::Green => "green",
+            Self::Yellow => "yellow",
+            Self::Purple => "purple",
+            Self::White => "white",
+        }
+    }
+
     #[must_use]
     pub const fn to_bedrock(self) -> u8 {
         match self {
@@ -51,6 +79,30 @@ pub enum BossbarDivisions {
 }
 
 impl BossbarDivisions {
+    /// `BossEvent.BossBarOverlay` by its name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "notched_10" => Self::Notches10,
+            "notched_12" => Self::Notches12,
+            "notched_20" => Self::Notches20,
+            "notched_6" => Self::Notches6,
+            "progress" => Self::NoDivision,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NoDivision => "progress",
+            Self::Notches6 => "notched_6",
+            Self::Notches10 => "notched_10",
+            Self::Notches12 => "notched_12",
+            Self::Notches20 => "notched_20",
+        }
+    }
+
     #[must_use]
     pub const fn to_bedrock(self) -> u8 {
         match self {

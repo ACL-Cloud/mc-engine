@@ -527,7 +527,7 @@ impl WorldBorderHandle {
             .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .new_diameter
+            .diameter
     }
 
     /// Gets the current diameter of the border (alias for get-diameter).
@@ -563,7 +563,7 @@ impl WorldBorderHandle {
             .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .new_diameter
+            .target_diameter
     }
 
     /// Gets the target transition duration/speed in ticks.
@@ -573,7 +573,7 @@ impl WorldBorderHandle {
             .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .speed
+            .lerp_ticks
     }
 
     /// Gets the distance from the border where warning effects start (in blocks).
@@ -628,13 +628,11 @@ impl WorldBorderHandle {
     /// Gets the safe damage buffer distance outside the border (in blocks).
     #[must_use]
     pub fn get_damage_buffer(&self) -> f64 {
-        f64::from(
-            self.0
-                .worldborder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .buffer,
-        )
+        self.0
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .safe_zone
     }
 
     /// Sets the safe damage buffer distance outside the border (in blocks).
@@ -643,19 +641,17 @@ impl WorldBorderHandle {
             .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_damage_buffer(buffer as f32);
+            .safe_zone = buffer;
     }
 
     /// Gets the damage amount inflicted per block per second when outside the buffer.
     #[must_use]
     pub fn get_damage_amount(&self) -> f64 {
-        f64::from(
-            self.0
-                .worldborder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .damage_per_block,
-        )
+        self.0
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .damage_per_block
     }
 
     /// Sets the damage amount inflicted per block per second when outside the buffer.
@@ -664,7 +660,7 @@ impl WorldBorderHandle {
             .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_damage_per_block(damage as f32);
+            .damage_per_block = damage;
     }
 
     /// Returns whether the specified coordinates are within the border.
