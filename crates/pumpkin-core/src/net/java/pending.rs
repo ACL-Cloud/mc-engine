@@ -13,7 +13,7 @@ use pumpkin_protocol::{
     codec::var_int::VarInt,
     java::{
         client::config::CConfigDisconnect,
-        client::login::CLoginDisconnect,
+        client::login::{CLoginDisconnect, CSetCompression},
         client::play::CPlayDisconnect,
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
@@ -275,6 +275,26 @@ impl PendingConnection {
             return;
         }
         let (payload, extras) = self.translate_outgoing(Bytes::from(packet_buf)).await;
+        self.write_now(payload, extras).await;
+    }
+
+    /// Tells the client which packets get compressed. Plugins that translate do not see it: they
+    /// would hold it back for older clients, since the current version starts to compress later,
+    /// and here the server does the framing for every version.
+    pub(super) async fn send_compression_now(&mut self, threshold: i32) {
+        let mut packet_buf = Vec::new();
+        if let Err(err) = JavaClient::write_packet_for_version(
+            &CSetCompression::new(VarInt(threshold)),
+            CURRENT_MC_VERSION,
+            &mut packet_buf,
+        ) {
+            error!("Failed to write packet: {err:?}");
+            return;
+        }
+        self.write_now(Some(packet_buf.into()), Vec::new()).await;
+    }
+
+    async fn write_now(&mut self, payload: Option<Bytes>, extras: Vec<Bytes>) {
         if let Some(payload) = payload
             && let Err(err) = self.network_writer.write_packet(payload).await
         {

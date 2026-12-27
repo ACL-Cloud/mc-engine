@@ -8,8 +8,7 @@ use pumpkin_protocol::{
             CRegistryData, CUpdateTags,
         },
         login::{
-            CApplyOptions, CEncryptionRequest, CLoginSuccess, CSetCompression, FLAG_COMPRESSION,
-            FLAG_ENCRYPTION,
+            CApplyOptions, CEncryptionRequest, CLoginSuccess, FLAG_COMPRESSION, FLAG_ENCRYPTION,
         },
     },
     java::server::login::{

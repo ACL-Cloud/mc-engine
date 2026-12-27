@@ -257,10 +257,8 @@ impl PendingConnection {
         if let Some(compression) = self.requested_compression.take()
             && version >= JavaMinecraftVersion::V_1_8
         {
-            self.send_packet_now(&CSetCompression::new(
-                pumpkin_protocol::codec::var_int::VarInt(compression.threshold as i32),
-            ))
-            .await;
+            self.send_compression_now(compression.threshold as i32)
+                .await;
             if version >= JavaMinecraftVersion::V_26_4 {
                 options |= FLAG_COMPRESSION;
                 self.requested_compression = Some(compression);
