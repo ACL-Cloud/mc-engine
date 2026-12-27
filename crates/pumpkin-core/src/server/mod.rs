@@ -60,7 +60,11 @@ use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
-use std::{future::Future, sync::atomic::Ordering, time::Duration};
+use std::{
+    future::Future,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -2122,11 +2126,14 @@ impl Server {
     /// Main server tick method. This now handles both player/network ticking (which always runs)
     /// and world/game logic ticking (which is affected by freeze state).
     pub fn tick(self: &Arc<Self>) {
+        let start = Instant::now();
         self.simulation_pool.install(|| {
+            let waited = start.elapsed();
             // Do not flush mid-tick; `Flush` is `flushChannel`.
             let suspended = self.suspend_player_flushes();
+            let mut parts = [Duration::ZERO; 4];
             if self.tick_rate_manager.runs_game_elements() {
-                self.tick_worlds();
+                parts = self.tick_worlds();
                 // Always run player and network ticking, even when game is frozen
             } else {
                 self.sync_game_time();
@@ -2134,6 +2141,13 @@ impl Server {
             }
             self.flush_pending_block_updates();
             Self::resume_player_flushes(&suspended);
+            let elapsed = start.elapsed();
+            if elapsed > SLOW_TICK {
+                let [functions, worlds, slowest, players] = parts;
+                debug!(
+                    "Slow server tick {elapsed:?}: waited {waited:?}, functions {functions:?}, worlds {worlds:?} (slowest {slowest:?}), player files {players:?}"
+                );
+            }
         });
     }
 
@@ -2165,7 +2179,11 @@ impl Server {
     }
 
     /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
-    pub fn tick_worlds(self: &Arc<Self>) {
+    ///
+    /// Returns the time of the functions, of the worlds, of the slowest world and of the player
+    /// snapshots.
+    pub fn tick_worlds(self: &Arc<Self>) -> [Duration; 4] {
+        let start = Instant::now();
         let source = crate::command::CommandSender::Console
             .into_source(self)
             .with_silent();
@@ -2180,14 +2198,25 @@ impl Server {
         );
 
         self.sync_game_time();
+        let functions = start.elapsed();
 
         let worlds = self.worlds.load();
-        worlds.par_iter().for_each(|world| {
+        let slowest = worlds.par_iter().map(|world| {
+            let start = Instant::now();
             world.tick(self);
+            start.elapsed()
         });
+        let slowest = slowest.max().unwrap_or_default();
+        let ticked = start.elapsed();
 
         // Global tasks
         self.player_data_storage.tick(self);
+        [
+            functions,
+            ticked.saturating_sub(functions),
+            slowest,
+            start.elapsed().saturating_sub(ticked),
+        ]
     }
 
     /// Vanilla `tickChildren` "timeSync": every 20 ticks, also while frozen.

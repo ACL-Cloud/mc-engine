@@ -1696,6 +1696,7 @@ impl World {
             player.process_inbound_packets();
         }
         let packet_elapsed = t_packets.elapsed();
+        let t_environment = std::time::Instant::now();
         // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
         self.handling_tick.store(true, Ordering::Relaxed);
         self.update_active_chunks();
@@ -1730,6 +1731,7 @@ impl World {
         // random ticks and precipitation read light from the last tick's changes. One
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
         self.level.light_engine.drain_queued(&self.level);
+        let environment_elapsed = t_environment.elapsed();
         let t_chunks = std::time::Instant::now();
         self.tick_chunks();
         let chunk_elapsed = t_chunks.elapsed();
@@ -1914,12 +1916,14 @@ impl World {
         }
         self.order_tick_spawns();
         let entity_elapsed = t_entities.elapsed();
+        let t_tracking = std::time::Instant::now();
 
         // Like vanilla `sendChanges`: before the next tick's packets
         for player in players.iter() {
             player.send_velocity_changes();
         }
         self.entity_tracker.update_all(self);
+        let tracking_elapsed = t_tracking.elapsed();
 
         let ticking_block_entities = self.block_entities_to_tick(&active_chunks);
         let block_entity_count = ticking_block_entities.len();
@@ -1975,14 +1979,16 @@ impl World {
         let total_elapsed = start.elapsed();
         if total_elapsed.as_millis() > 50 {
             debug!(
-                "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
+                "Slow Tick [{}ms]: Packets: {:?} | Environment: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Tracking: {:?} | Block Entities({}): {:?}",
                 total_elapsed.as_millis(),
                 packet_elapsed,
+                environment_elapsed,
                 chunk_elapsed,
                 player_count,
                 player_elapsed,
                 entity_count,
                 entity_elapsed,
+                tracking_elapsed,
                 block_entity_count,
                 block_entity_elapsed,
             );
