@@ -11,6 +11,7 @@ use pumpkin_core::{
         experience_orb::ExperienceOrbEntity,
         item::ItemEntity,
         mob::spawn::{EntitySpawnReason, finalize_spawn},
+        passive::villager::VillagerEntity,
     },
     plugin::player::player_teleport::TeleportCause,
     server::Server,
@@ -934,6 +935,9 @@ impl EntityHandle {
     /// Returns the data this entity is saved with.
     #[must_use]
     pub fn get_nbt(&self) -> NbtOutput {
+        if let Some(villager) = self.0.cast_any().downcast_ref::<VillagerEntity>() {
+            villager.ensure_trades();
+        }
         let mut nbt = NbtCompound::new();
         self.0.write_nbt(&mut nbt);
         NbtTag::Compound(nbt)

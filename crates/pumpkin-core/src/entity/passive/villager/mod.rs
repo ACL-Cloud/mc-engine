@@ -770,6 +770,30 @@ impl VillagerEntity {
         self.add_trades(profession, level);
     }
 
+    /// Draws the trades of a villager with a profession that nobody asked for yet.
+    pub fn ensure_trades(&self) {
+        let trade_params = {
+            let offers = self
+                .offers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if offers.is_empty() {
+                let data = self
+                    .villager_data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (data.profession_enum() != VillagerProfession::None
+                    && data.profession_enum() != VillagerProfession::Nitwit)
+                    .then(|| (data.profession_enum(), data.level.0))
+            } else {
+                None
+            }
+        };
+        if let Some((prof, level)) = trade_params {
+            self.generate_trades(prof, level);
+        }
+    }
+
     #[must_use]
     pub fn get_player_reputation(&self, player: &Player) -> i32 {
         self.gossips
@@ -1945,26 +1969,7 @@ impl Mob for VillagerEntity {
             return true;
         }
 
-        let trade_params = {
-            let offers = self
-                .offers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if offers.is_empty() {
-                let data = self
-                    .villager_data
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (data.profession_enum() != VillagerProfession::None
-                    && data.profession_enum() != VillagerProfession::Nitwit)
-                    .then(|| (data.profession_enum(), data.level.0))
-            } else {
-                None
-            }
-        };
-        if let Some((prof, level)) = trade_params {
-            self.generate_trades(prof, level);
-        }
+        self.ensure_trades();
 
         let has_offers = !self
             .offers
