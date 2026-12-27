@@ -26,6 +26,10 @@ fn accept_teleport(
 
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm: &SConfirmTeleport) {
+        // The server waits for no confirmation of these; a plugin may still send one for them.
+        if self.version.load() < JavaMinecraftVersion::V_1_9 {
+            return;
+        }
         let result = {
             let mut pending = player
                 .awaiting_teleport
