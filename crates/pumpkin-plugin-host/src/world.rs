@@ -1217,6 +1217,27 @@ impl WorldHandle {
         self.0.get_block_state_id(&pos.into()).as_u16()
     }
 
+    /// Gets the block state IDs of a box, x fastest, then z, then y.
+    pub fn get_block_state_ids(&self, pos: BlockPos, size: (i32, i32, i32)) -> HostResult<Vec<u16>> {
+        let (dx, dy, dz) = size;
+        let count = [dx, dy, dz]
+            .iter()
+            .try_fold(1u32, |all, n| u32::try_from(*n).ok()?.checked_mul(all))
+            .filter(|count| *count <= 32768)
+            .ok_or("the box is too large")?;
+        let start = InternalBlockPos::from(pos).0;
+        let mut ids = Vec::with_capacity(count as usize);
+        for y in start.y..start.y + dy {
+            for z in start.z..start.z + dz {
+                for x in start.x..start.x + dx {
+                    let id = self.0.get_block_state_id(&InternalBlockPos::new(x, y, z));
+                    ids.push(id.as_u16());
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     /// Gets detailed block state information at the specified position.
     #[must_use]
     pub fn get_block_state(&self, pos: BlockPos) -> BlockState {
