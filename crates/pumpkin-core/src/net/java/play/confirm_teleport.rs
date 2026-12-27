@@ -98,6 +98,7 @@ mod tests {
 #[cfg(test)]
 mod view_tests {
     use crate::test_support::TestServer;
+    use std::num::NonZero;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -371,6 +372,117 @@ mod view_tests {
                 },
             );
         }
+    }
+
+    /// A client in the overworld reads a Nether chunk with the wrong height, and leaves.
+    #[tokio::test]
+    async fn chunks_of_the_new_world_wait_for_the_respawn_packet() -> TestResult<()> {
+        let (server, nether, player, _peer) = java_player_in(&Dimension::THE_NETHER)?;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let position = Vector2::new(0, 0);
+        overworld
+            .level
+            .loaded_chunks
+            .insert(position, ChunkData::empty_sync(0, 0));
+        let batch = || {
+            let mut sender = player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sender.enqueue_chunk(position);
+            sender.prepare_batch(
+                &overworld.level,
+                position,
+                NonZero::<u8>::MIN,
+                0,
+                CURRENT_MC_VERSION,
+            )
+        };
+
+        player.change_world_chunks(&nether.level, &overworld);
+        assert!(batch().is_none());
+        player.resume_chunks_after_respawn();
+        assert!(batch().is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_client_cannot_move_through_blocks_or_unloaded_chunks() -> TestResult<()> {
+        use crate::entity::player::client_move::RefusedMove::{
+            ChunkNotLoaded, ThroughBlocks, TooQuick,
+        };
+        let (_server, world, player, _peer) = java_player_in(&Dimension::OVERWORLD)?;
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let place = |x, y, z, block: &Block| {
+            world.set_block_state(
+                &BlockPos::new(x, y, z),
+                block.default_state.id,
+                BlockFlags::empty(),
+            );
+        };
+        for x in 0..16 {
+            for z in 0..16 {
+                place(x, 63, z, &Block::STONE);
+            }
+        }
+        // A wall with a one block high gap, and a slab step.
+        for z in 0..16 {
+            place(10, 65, z, &Block::STONE);
+            if z != 8 {
+                place(10, 64, z, &Block::STONE);
+            }
+        }
+        place(4, 64, 8, &Block::SMOOTH_STONE_SLAB);
+        player.gamemode.store(GameMode::Survival);
+        let asked = |from: (f64, f64, f64), to: (f64, f64, f64)| {
+            let from = Vector3::new(from.0, from.1, from.2);
+            player.get_entity().set_pos(from);
+            player.refused_client_move(from, Vector3::new(to.0, to.1, to.2))
+        };
+        // Sinks slowly, or falls, into the ground.
+        assert_eq!(
+            asked((8.5, 64.0, 8.5), (8.5, 63.92, 8.5)),
+            Some(ThroughBlocks)
+        );
+        assert_eq!(
+            asked((8.5, 65.0, 8.5), (8.5, 63.2, 8.5)),
+            Some(ThroughBlocks)
+        );
+        // Into the wall, and right through it.
+        assert_eq!(
+            asked((9.7, 64.0, 5.5), (9.9, 64.0, 5.5)),
+            Some(ThroughBlocks)
+        );
+        assert_eq!(
+            asked((9.5, 64.0, 5.5), (11.5, 64.0, 5.5)),
+            Some(ThroughBlocks)
+        );
+        assert_eq!(asked((8.5, 64.0, 8.5), (8.5, 80.0, 8.5)), Some(TooQuick));
+        assert_eq!(
+            asked((15.9, 64.0, 8.5), (16.1, 64.0, 8.5)),
+            Some(ChunkNotLoaded)
+        );
+        // Ordinary moves: walk, jump, land exactly, step on the slab, crawl through the gap,
+        // slide along the wall.
+        for (from, to) in [
+            ((8.5, 64.0, 8.5), (8.7, 64.0, 8.6)),
+            ((8.5, 64.0, 8.5), (8.7, 64.42, 8.6)),
+            ((8.5, 64.6, 8.5), (8.5, 64.0, 8.5)),
+            ((5.3, 64.0, 8.5), (5.1, 64.5, 8.5)),
+            ((9.6, 64.0, 8.5), (9.9, 64.0, 8.5)),
+            ((9.7, 64.0, 5.5), (9.7, 64.0, 5.7)),
+        ] {
+            assert_eq!(asked(from, to), None, "{from:?} -> {to:?}");
+        }
+        // A player buried by a block that fell on it can leave.
+        assert_eq!(asked((10.5, 64.0, 5.5), (10.3, 64.0, 5.5)), None);
+        // Spectators fly through everything.
+        player.gamemode.store(GameMode::Spectator);
+        assert_eq!(asked((9.7, 64.0, 5.5), (9.9, 64.0, 5.5)), None);
+        Ok(())
     }
 
     #[tokio::test]

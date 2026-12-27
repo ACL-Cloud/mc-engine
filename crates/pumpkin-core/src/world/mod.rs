@@ -3772,8 +3772,8 @@ impl World {
                             return;
                         }
                         player.unload_watched_chunks(self).await;
-                        player.change_world_chunks(&self.level, &destination);
                         player.living_entity.entity.set_world(destination.clone());
+                        player.change_world_chunks(&self.level, &destination);
                         destination.players.rcu(|current_list| {
                             let mut new_list = (**current_list).clone();
                             new_list.push(player.clone());
@@ -3845,6 +3845,7 @@ impl World {
                 data_kept,
             ))
             .await;
+        player.resume_chunks_after_respawn();
 
         // Inform the client of the default spawn position so the client doesn't
         // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
