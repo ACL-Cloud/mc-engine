@@ -1,6 +1,7 @@
 use crate::entity::player::Player;
 use crate::server::Server;
-use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
+use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags};
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::text::TextComponent;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -14,6 +15,15 @@ pub enum BossbarUpdateError {
     #[error("No changes")]
     NoChanges(&'static str, Option<&'static str>),
 }
+
+/// The saved data file of the server's bossbars.
+pub const SAVE_FILE: &str = "custom_boss_events.dat";
+
+const SAVED_FLAGS: [(&str, BossbarFlags); 3] = [
+    ("DarkenScreen", BossbarFlags::DARKEN_SKY),
+    ("PlayBossMusic", BossbarFlags::DRAGON_BAR),
+    ("CreateWorldFog", BossbarFlags::CREATE_FOG),
+];
 
 /// Representing the stored custom boss bars from level.dat
 #[derive(Clone)]
@@ -39,6 +49,58 @@ impl CustomBossbar {
             players: vec![],
         }
     }
+
+    fn from_save_data(namespace: &str, data: &NbtCompound) -> Option<Self> {
+        let mut bar = Bossbar::new(TextComponent::try_from_nbt(data.get("Name")?)?);
+        bar.color = data
+            .get_string("Color")
+            .and_then(BossbarColor::from_name)
+            .unwrap_or(bar.color);
+        bar.division = data
+            .get_string("Overlay")
+            .and_then(BossbarDivisions::from_name)
+            .unwrap_or(bar.division);
+        for (name, flag) in SAVED_FLAGS {
+            bar.flags.set(flag, data.get_bool(name).unwrap_or_default());
+        }
+        let max = data.get_int("Max").unwrap_or(100).max(1);
+        let value = data.get_int("Value").unwrap_or_default().clamp(0, max);
+        bar.health = value as f32 / max as f32;
+        Some(Self {
+            namespace: namespace.to_owned(),
+            bossbar_data: bar,
+            max,
+            value,
+            visible: data.get_bool("Visible").unwrap_or_default(),
+            players: data
+                .get_list("Players")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(NbtTag::extract_uuid)
+                .collect(),
+        })
+    }
+
+    fn to_save_data(&self) -> NbtCompound {
+        let bar = &self.bossbar_data;
+        let mut data = NbtCompound::new();
+        data.put(
+            "Name",
+            bar.title
+                .to_nbt_tag_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION),
+        );
+        data.put_int("Value", self.value);
+        data.put_int("Max", self.max);
+        data.put_bool("Visible", self.visible);
+        data.put_string("Color", bar.color.name().to_owned());
+        data.put_string("Overlay", bar.division.name().to_owned());
+        for (name, flag) in SAVED_FLAGS {
+            data.put_bool(name, bar.flags.contains(flag));
+        }
+        let players = self.players.iter().map(|uuid| NbtTag::uuid(*uuid));
+        data.put_list("Players", players.collect());
+        data
+    }
 }
 
 pub struct CustomBossbars {
@@ -57,6 +119,27 @@ impl CustomBossbars {
         Self {
             custom_bossbars: FxHashMap::default(),
         }
+    }
+
+    /// Reads vanilla's saved bossbars, leaving out the ones without a name.
+    #[must_use]
+    pub fn from_save_data(data: &NbtCompound) -> Self {
+        let bars = data.child_tags.iter().filter_map(|(id, tag)| {
+            let bar = CustomBossbar::from_save_data(id, tag.extract_compound()?)?;
+            Some((id.to_string(), bar))
+        });
+        Self {
+            custom_bossbars: bars.collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn to_save_data(&self) -> NbtCompound {
+        let mut data = NbtCompound::new();
+        for (id, bar) in &self.custom_bossbars {
+            data.put_compound(id, bar.to_save_data());
+        }
+        data
     }
 
     #[must_use]
@@ -460,5 +543,35 @@ impl CustomBossbars {
         Err(BossbarUpdateError::InvalidResourceLocation(
             resource_location,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bossbars_survive_a_restart() {
+        let mut bars = CustomBossbars::new();
+        let mut bar = Bossbar::new(TextComponent::text("Bar"));
+        bar.color = BossbarColor::Red;
+        bar.division = BossbarDivisions::Notches6;
+        bar.flags = BossbarFlags::DARKEN_SKY;
+        bars.create_bossbar("a:b".into(), bar);
+        let player = Uuid::from_u128(0x4e19_6f69_9bf1_387f_9b0d_9b8e_ea34_dd4e);
+        if let Some(bar) = bars.custom_bossbars.get_mut("a:b") {
+            (bar.value, bar.max, bar.visible) = (30, 60, false);
+            bar.players.push(player);
+        }
+
+        let loaded = CustomBossbars::from_save_data(&bars.to_save_data());
+        let bar = loaded.get_bossbar("a:b").expect("the bossbar is kept");
+        assert_eq!((bar.value, bar.max, bar.visible), (30, 60, false));
+        assert_eq!(bar.players, [player]);
+        assert_eq!(bar.bossbar_data.title.clone().get_text(), "Bar");
+        assert_eq!(bar.bossbar_data.color.name(), "red");
+        assert_eq!(bar.bossbar_data.division.name(), "notched_6");
+        assert_eq!(bar.bossbar_data.flags, BossbarFlags::DARKEN_SKY);
+        assert!((bar.bossbar_data.health - 0.5).abs() < f32::EPSILON);
     }
 }
