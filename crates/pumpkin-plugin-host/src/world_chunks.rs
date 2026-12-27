@@ -434,6 +434,30 @@ impl ChunkHandle {
             }))
     }
 
+    /// Gets the light of the whole chunk, x fastest, then z, then y: sky light in the high four
+    /// bits, block light in the low ones.
+    pub fn get_light_levels(&self) -> HostResult<Vec<u8>> {
+        let chunk_data = self.loaded_data()?;
+        let light = chunk_data
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sections = chunk_data.section.count;
+        let mut levels = Vec::with_capacity(sections * 4096);
+        for section in 0..sections {
+            let (sky, block) = (light.sky_light.get(section), light.block_light.get(section));
+            for y in 0..16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let sky = sky.map_or(0, |c| c.get(x, y, z));
+                        levels.push(sky << 4 | block.map_or(0, |c| c.get(x, y, z)));
+                    }
+                }
+            }
+        }
+        Ok(levels)
+    }
+
     /// Sets a namespaced custom data value on this chunk.
     pub fn set_custom_data(
         &self,
