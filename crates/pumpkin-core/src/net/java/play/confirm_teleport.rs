@@ -26,8 +26,12 @@ fn accept_teleport(
 
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm: &SConfirmTeleport) {
-        // The server waits for no confirmation of these; a plugin may still send one for them.
+        // The server waits for no confirmation of these; a plugin may still send one for them,
+        // which tells that the client stands at its new place.
         if self.version.load() < JavaMinecraftVersion::V_1_9 {
+            if let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) {
+                chunker::update_position(&player);
+            }
             return;
         }
         let result = {
