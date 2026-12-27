@@ -694,10 +694,9 @@ impl Level {
     /// Syncs block and entity region files and closes those with no pending I/O.
     pub async fn flush_all_regions(&self) -> Result<(), ChunkWritingError> {
         let world_id = self.level_folder.root_folder.display();
-        info!("Flushing chunk data to disk for {}...", world_id);
-        let chunks = self.chunk_saver.flush_all().await;
-        info!("Flushing entity data to disk for {}...", world_id);
-        let entities = self.entity_saver.flush_all().await;
+        info!("Flushing chunk and entity data to disk for {}...", world_id);
+        let (chunks, entities) =
+            tokio::join!(self.chunk_saver.flush_all(), self.entity_saver.flush_all());
         chunks.and(entities)
     }
 

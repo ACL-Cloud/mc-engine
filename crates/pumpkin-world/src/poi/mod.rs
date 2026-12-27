@@ -8,7 +8,7 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_data::tag::{PointOfInterestType, Taggable};
-use pumpkin_util::fs::write_atomic;
+use pumpkin_util::fs::{write_atomic, write_together};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::seq::SliceRandom;
@@ -515,15 +515,15 @@ pub struct UnsavedPoi(Vec<((i32, i32), PathBuf, Option<Vec<u8>>)>);
 
 impl UnsavedPoi {
     pub fn write(&self) -> std::io::Result<()> {
-        for (_, path, content) in &self.0 {
-            match content {
-                Some(bytes) => write_atomic(path, bytes)?,
-                None => match std::fs::remove_file(path) {
-                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
-                    _ => {}
-                },
-            }
-        }
+        write_together(&self.0, |(_, path, content)| match content {
+            Some(bytes) => write_atomic(path, bytes),
+            None => match std::fs::remove_file(path) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            },
+        })
+        .into_iter()
+        .collect::<std::io::Result<()>>()?;
         if !self.0.is_empty() {
             info!("Saved {} POI region(s)", self.0.len());
         }

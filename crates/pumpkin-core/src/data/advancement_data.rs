@@ -1,7 +1,7 @@
 use crate::entity::player::Player;
 use crate::entity::player::advancement::{AdvancementDataError, PlayerAdvancement};
 use pumpkin_data::Advancement;
-use pumpkin_util::fs::write_atomic;
+use pumpkin_util::fs::{write_atomic, write_together};
 use pumpkin_util::identifier::Identifier;
 use std::fs::create_dir_all;
 use std::path::PathBuf;
@@ -76,9 +76,11 @@ impl AdvancementManager {
         }
 
         tokio::task::spawn_blocking(move || {
-            to_write
-                .iter()
-                .try_for_each(|(path, json)| write_atomic(path, json.as_bytes()))
+            write_together(&to_write, |(path, json)| {
+                write_atomic(path, json.as_bytes())
+            })
+            .into_iter()
+            .collect()
         })
         .await
         .map_err(std::io::Error::other)

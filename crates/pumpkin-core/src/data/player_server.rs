@@ -5,6 +5,7 @@ use crate::{
 use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::fs::write_together;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use std::sync::Arc;
 use std::{
@@ -89,11 +90,11 @@ impl ServerPlayerData {
             // The tick runs on a simulation thread with no Tokio context, so use the
             // server's runtime handle instead of `tokio::task::spawn_blocking`.
             server.runtime.spawn_blocking(move || {
-                for (uuid, nbt) in snapshots {
-                    if let Err(e) = storage.save_player_data(&uuid, nbt) {
+                write_together(&snapshots, |(uuid, nbt)| {
+                    if let Err(e) = storage.save_player_data(uuid, nbt.clone()) {
                         error!("Failed to save player data for {uuid}: {e}");
                     }
-                }
+                });
                 debug!("Periodic player data save completed");
             });
         }
@@ -104,32 +105,28 @@ impl ServerPlayerData {
     /// This function immediately saves all online players' data to disk.
     /// Useful for server shutdown or backup operations.
     pub fn save_all_players(&self, server: &Server) -> Result<(), PlayerDataError> {
-        let mut total_players = 0;
-        let mut first_error = None;
-
-        // Save players from all worlds
+        let mut players = Vec::new();
         for world in server.worlds.load().iter() {
-            for player in world
-                .players
-                .load()
-                .iter()
-                .filter(|player| player.client.can_save_player_data())
-            {
-                match self.extract_data_and_save_player(player) {
-                    Ok(()) => total_players += 1,
-                    Err(err) => {
-                        error!(
-                            "Failed to save player data for {}: {err}",
-                            player.gameprofile.id
-                        );
-                        first_error.get_or_insert(err);
-                    }
-                }
-            }
+            let online = world.players.load();
+            players.extend(
+                online
+                    .iter()
+                    .filter(|player| player.client.can_save_player_data())
+                    .cloned(),
+            );
         }
+        let results = write_together(&players, |player| {
+            self.extract_data_and_save_player(player)
+                .inspect_err(|err| {
+                    error!(
+                        "Failed to save player data for {}: {err}",
+                        player.gameprofile.id
+                    );
+                })
+        });
 
-        debug!("Saved data for {total_players} online players");
-        first_error.map_or(Ok(()), Err)
+        debug!("Saved the data of {} online players", players.len());
+        results.into_iter().collect()
     }
 
     /// Loads player data and applies it to a player.

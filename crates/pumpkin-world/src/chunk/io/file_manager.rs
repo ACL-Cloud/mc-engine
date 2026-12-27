@@ -8,7 +8,7 @@ use std::{
 };
 
 use futures::future::join_all;
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::{fs::write_together, math::vector2::Vector2};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tokio::sync::{OnceCell, mpsc};
@@ -415,13 +415,20 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         .unwrap_or(Ok(()));
         let (flushed, written) = run_io(move || {
             let mut result = Ok(());
-            entries.retain(|entry| match entry.flush(sync, !sync) {
-                Ok(()) => sync,
-                Err(err) => {
+            let flush = |entry: &Arc<RegionEntry<R, D>>| entry.flush(sync, !sync);
+            let flushed: Vec<_> = if sync {
+                write_together(&entries, flush)
+            } else {
+                entries.iter().map(flush).collect()
+            };
+            let mut flushed = flushed.into_iter();
+            entries.retain(|_| match flushed.next() {
+                Some(Err(err)) => {
                     error!("Failed writing region file: {err}");
                     result = Err(ChunkWritingError::IoError(err));
                     false
                 }
+                _ => sync,
             });
             (entries, result)
         })

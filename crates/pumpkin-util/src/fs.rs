@@ -87,6 +87,30 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Runs `write` on every item, several at a time: a disk syncs many files at once in about the
+/// time of one.
+pub fn write_together<T: Sync, R: Send>(items: &[T], write: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    const WRITERS: usize = 8;
+    if items.len() < 2 {
+        return items.iter().map(write).collect();
+    }
+    let write = &write;
+    std::thread::scope(|scope| {
+        let writers: Vec<_> = items
+            .chunks(items.len().div_ceil(WRITERS))
+            .map(|chunk| scope.spawn(move || chunk.iter().map(write).collect::<Vec<R>>()))
+            .collect();
+        writers
+            .into_iter()
+            .flat_map(|writer| {
+                writer
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
 fn parent_of(path: &Path) -> &Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -100,6 +124,24 @@ mod tests {
 
     fn entries(dir: &Path) -> usize {
         std::fs::read_dir(dir).unwrap().count()
+    }
+
+    #[test]
+    fn files_written_together_overlap_and_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let numbers: Vec<usize> = (0..20).collect();
+        let busy = std::sync::Barrier::new(2);
+        let results = write_together(&numbers, |&number| {
+            // Only passes when two writers run at the same time.
+            if number == 0 || number == 19 {
+                busy.wait();
+            }
+            write_atomic(&dir.path().join(number.to_string()), b"x").map(|()| number)
+        });
+        let results: Vec<usize> = results.into_iter().map(Result::unwrap).collect();
+        assert_eq!(results, numbers);
+        assert_eq!(entries(dir.path()), 20);
+        assert!(write_together(&[] as &[u8], |_| ()).is_empty());
     }
 
     #[test]

@@ -1241,8 +1241,9 @@ impl Server {
             result = result.and(Err(format!("Failed to save player advancements: {err}")));
         }
 
-        for world in self.worlds.load().iter() {
-            if let Err(err) = world.save().await {
+        let worlds = self.worlds.load_full();
+        for saved in futures::future::join_all(worlds.iter().map(|world| world.save())).await {
+            if let Err(err) = saved {
                 error!("{err}");
                 result = result.and(Err(err));
             }
