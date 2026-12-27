@@ -409,6 +409,7 @@ impl EntityHandle {
         self.teleport_inner(pos, Some(yaw), Some(pitch), world_ref)
     }
 
+    #[api(blocking)]
     pub fn set_velocity(&self, velocity: Position) {
         self.0.get_entity().velocity.store(velocity.into());
     }
@@ -508,6 +509,7 @@ impl EntityHandle {
         self.0.get_entity().sneaking.load(Ordering::Relaxed)
     }
 
+    #[api(blocking)]
     pub fn set_sneaking(&self, sneaking: bool) {
         self.0.get_entity().set_sneaking(sneaking);
     }
@@ -600,6 +602,7 @@ impl EntityHandle {
         self.0.get_entity().fire_ticks.load(Ordering::Relaxed) > 0
     }
 
+    #[api(blocking)]
     pub fn set_on_fire(&self, on_fire: bool) {
         self.0.get_entity().set_on_fire(on_fire);
     }
@@ -632,6 +635,7 @@ impl EntityHandle {
         })
     }
 
+    #[api(blocking)]
     pub fn set_remaining_air(&self, air: i32) {
         if let Some(player) = self.0.get_player() {
             player
@@ -844,6 +848,7 @@ impl EntityHandle {
         tags.contains(tag)
     }
 
+    #[api(blocking)]
     pub fn remove(&self) {
         self.0.get_entity().remove();
     }

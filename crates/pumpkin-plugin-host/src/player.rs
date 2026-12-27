@@ -1793,6 +1793,7 @@ impl Player {
     }
 
     /// Forces the sign text editor to open for the player at the specified sign block position.
+    #[api(blocking)]
     pub fn open_sign_editor(&self, pos: BlockPos, is_front_text: bool) {
         self.0.open_sign_editor(pos.into(), is_front_text);
     }
@@ -1804,11 +1805,13 @@ impl Player {
     }
 
     /// Sets the player's velocity / motion vector.
+    #[api(blocking)]
     pub fn set_velocity(&self, velocity: Position) {
         self.0.set_velocity(velocity.into());
     }
 
     /// Applies directional knockback impulse to the player.
+    #[api(blocking)]
     pub fn apply_knockback(&self, strength: f64, x: f64, z: f64) {
         self.0.apply_knockback(strength, x, z);
     }
@@ -1820,6 +1823,7 @@ impl Player {
     }
 
     /// Sets whether the player is sneaking.
+    #[api(blocking)]
     pub fn set_sneaking(&self, sneaking: bool) {
         self.0.living_entity.entity.set_sneaking(sneaking);
     }
@@ -1831,6 +1835,7 @@ impl Player {
     }
 
     /// Sets whether the player is sprinting.
+    #[api(blocking)]
     pub fn set_sprinting(&self, sprinting: bool) {
         self.0.set_sprinting(sprinting);
     }
