@@ -26,7 +26,7 @@ impl JavaClient {
             'after: {
                 let command = event.command;
                 let dispatcher = server.command_dispatcher.load();
-                dispatcher.handle_command(
+                dispatcher.handle_typed_command(
                     &player.get_command_source(server),
                     &command,
                 );

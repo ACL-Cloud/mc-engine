@@ -563,7 +563,22 @@ impl<S: CommandSource> CommandDispatcher<S> {
                 input = sliced;
             }
         }
+        self.run_command(source, input);
+    }
 
+    /// Handle a command typed by a player: the client already took the slash that opens a command,
+    /// so another one is part of what the player typed and shows in the error.
+    pub fn handle_typed_command<'a>(&'a self, source: &S, mut input: &'a str) {
+        if let Some(sliced) = input.strip_prefix('/')
+            && !self.has_command(input.split_whitespace().next().unwrap_or(""))
+            && self.has_command(sliced.split_whitespace().next().unwrap_or(""))
+        {
+            input = sliced;
+        }
+        self.run_command(source, input);
+    }
+
+    fn run_command<'a>(&'a self, source: &S, input: &'a str) {
         // A command that has been turned off in the configuration must behave as
         // if it does not exist, so we report the usual "unknown command" error
         // before either dispatcher gets a chance to run it.
