@@ -456,6 +456,45 @@ fn owned_resource_component() -> Vec<u8> {
     component.finish()
 }
 
+/// A plugin reads a block while its own generator still has to make the chunk, on another thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn call_a_running_guest_waits_for_joins_its_chain() {
+    let store = TestStore::new(test_store()).await;
+    let started = Arc::new(Notify::new());
+    let made = Arc::new(Notify::new());
+
+    let (reading_store, reading_started) = (store.clone(), Arc::clone(&started));
+    let reading_made = Arc::clone(&made);
+    let reading = tokio::spawn(async move {
+        reading_store
+            .call_guest(move |_| {
+                Box::pin(async move {
+                    reading_started.notify_one();
+                    reading_made.notified().await;
+                    Ok(())
+                })
+            })
+            .await
+    });
+    started.notified().await;
+
+    let making = store.call_guest_beside(move |_| {
+        Box::pin(async move {
+            made.notify_one();
+            Ok(())
+        })
+    });
+    timeout(Duration::from_secs(10), making)
+        .await
+        .expect("the generator should not wait for the reader")
+        .expect("generator call");
+    timeout(Duration::from_secs(10), reading)
+        .await
+        .expect("the reader should get its chunk")
+        .expect("reader task")
+        .expect("reader call");
+}
+
 async fn shutdown_waits_for_in_flight_guest_call_and_rejects_new_work() {
     let store = TestStore::new(test_store()).await;
     let started = Arc::new(Notify::new());

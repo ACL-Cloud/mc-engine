@@ -223,13 +223,37 @@ where
         F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
         R: Send + 'static,
     {
-        self.call_guest_from_packet_writer(None, call).await
+        self.submit_guest_call(None, false, call).await
+    }
+
+    /// Queues a guest call that a running one may be waiting for without the two sharing a
+    /// chain: the generation of a chunk, on its own threads, while the plugin reads a block
+    /// of that chunk. It joins the chain holding the admission instead of waiting for its end.
+    pub async fn call_guest_beside<R, F>(&self, call: F) -> wasmtime::Result<R>
+    where
+        F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.submit_guest_call(None, true, call).await
     }
 
     /// Queues a guest call and carries the writer identity to any reentrant host imports.
     pub async fn call_guest_from_packet_writer<R, F>(
         &self,
         packet_writer: Option<u64>,
+        call: F,
+    ) -> wasmtime::Result<R>
+    where
+        F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.submit_guest_call(packet_writer, false, call).await
+    }
+
+    async fn submit_guest_call<R, F>(
+        &self,
+        packet_writer: Option<u64>,
+        beside: bool,
         call: F,
     ) -> wasmtime::Result<R>
     where
@@ -244,7 +268,10 @@ where
         // The writer waits only as long as this call is awaited, not as long as its guest tasks.
         let writer_callback = packet_writer.map(WriterCallback::wait);
         let (result, receiver) = oneshot::channel();
-        let inherited_context = self.shared.policy.inherited_context()?;
+        let mut inherited_context = self.shared.policy.inherited_context()?;
+        if beside && inherited_context.is_none() {
+            inherited_context = self.shared.policy.holder_context()?;
+        }
         let (context, root_admission) = if let Some((context, lease)) = inherited_context {
             tracing::trace!(
                 wasm_plugin_admission_id = context.admission_id,

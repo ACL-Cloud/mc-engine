@@ -57,6 +57,16 @@ impl LegacySyncReentry {
         Ok(Some((context.within_depth_limit()?, lease)))
     }
 
+    /// The chain holding the admission, one level deeper, for work it may be waiting for.
+    pub(crate) fn holder_context(
+        &self,
+    ) -> wasmtime::Result<Option<(ReentryContext, RootAdmissionGuard)>> {
+        let Some(lease) = self.root_admission.lease_holder() else {
+            return Ok(None);
+        };
+        Ok(Some((lease.context().child()?, lease)))
+    }
+
     pub(crate) async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
         self.root_admission.acquire_root().await
     }

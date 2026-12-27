@@ -102,6 +102,17 @@ impl RootAdmission {
             .then_some(RootAdmissionGuard { hold, root: false })
     }
 
+    /// A lease on the admission of whichever chain holds it now.
+    pub fn lease_holder(&self) -> Option<RootAdmissionGuard> {
+        let hold = self
+            .state
+            .holder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()?;
+        Some(RootAdmissionGuard { hold, root: false })
+    }
+
     pub async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
         let context = self.root_context();
         let waiting_since = Instant::now();
