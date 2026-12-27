@@ -65,6 +65,8 @@ mod advancement;
 mod player_data;
 mod pvp;
 mod server_links;
+/// Vanilla `server.properties` support.
+pub mod server_properties;
 mod toml_adapters;
 /// Whitelist configuration options.
 pub mod whitelist;
@@ -301,6 +303,9 @@ pub struct BasicConfiguration {
     /// Data packs a new world starts without, like vanilla's `initial-disabled-packs`.
     #[toml(default = Self::default().initial_disabled_packs)]
     pub initial_disabled_packs: Vec<String>,
+    /// Minutes a player may stay idle before being kicked, 0 for no limit.
+    #[toml(default = Self::default().player_idle_timeout)]
+    pub player_idle_timeout: i32,
 }
 
 impl Default for BasicConfiguration {
@@ -328,6 +333,7 @@ impl Default for BasicConfiguration {
             status_contact_details: String::new(),
             initial_enabled_packs: vec!["vanilla".to_string()],
             initial_disabled_packs: Vec::new(),
+            player_idle_timeout: 0,
         }
     }
 }
