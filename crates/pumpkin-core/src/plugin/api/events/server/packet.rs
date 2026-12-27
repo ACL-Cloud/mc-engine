@@ -79,6 +79,9 @@ pub struct JavaConnectionPacketReceivedEvent {
     pub packet_id: i32,
     #[event(writable)]
     pub payload: Bytes,
+    /// What the client would have answered, in the current format: the server handles these next.
+    #[event(writable)]
+    pub answers: Vec<(i32, Bytes)>,
 }
 
 impl JavaConnectionPacketReceivedEvent {
@@ -95,6 +98,7 @@ impl JavaConnectionPacketReceivedEvent {
             state,
             packet_id,
             payload,
+            answers: Vec::new(),
             cancelled: false,
         }
     }
@@ -115,6 +119,9 @@ pub struct JavaConnectionPacketSentEvent {
     pub payload: Bytes,
     #[event(writable)]
     pub extra_packets: Vec<(i32, Bytes)>,
+    /// What the client would have answered, in the current format: the server handles these next.
+    #[event(writable)]
+    pub answers: Vec<(i32, Bytes)>,
 }
 
 impl JavaConnectionPacketSentEvent {
@@ -132,6 +139,7 @@ impl JavaConnectionPacketSentEvent {
             packet_id,
             payload,
             extra_packets: Vec::new(),
+            answers: Vec::new(),
             cancelled: false,
         }
     }

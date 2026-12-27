@@ -211,6 +211,10 @@ mod tests {
             state: JavaConnectionState::Login,
             packet_id: 0x05,
             raw_payload: vec![9, 8, 7],
+            answers: vec![RawPacket {
+                packet_id: 0x03,
+                payload: vec![60],
+            }],
             cancelled: true,
         };
 
@@ -219,6 +223,7 @@ mod tests {
             .expect("event conversion failed");
         assert_eq!(event.packet_id, 0x05);
         assert_eq!(&event.payload[..], &[9, 8, 7]);
+        assert_eq!(event.answers, vec![(0x03, bytes::Bytes::from_static(&[60]))]);
         assert!(event.cancelled);
     }
 
@@ -259,6 +264,7 @@ mod tests {
                 packet_id: 0x03,
                 payload: vec![60],
             }],
+            answers: Vec::new(),
             cancelled: true,
         };
 

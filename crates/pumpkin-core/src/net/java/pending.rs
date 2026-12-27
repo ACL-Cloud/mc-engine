@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     net::SocketAddr,
     num::NonZero,
     sync::{Arc, Weak},
@@ -98,6 +99,8 @@ pub struct PendingConnection {
     pub awaiting_known_packs: bool,
     /// Whether `CFinishConfig` was sent. `SAcknowledgeFinishConfig` is only valid after it.
     pub finish_config_sent: bool,
+    /// Packets a translating plugin answered in place of the client, in the current format.
+    pub answered: VecDeque<RawPacket>,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -158,6 +161,7 @@ impl PendingConnection {
             session_key_exchange: None,
             vine_challenge: None,
             velocity_message_id: None,
+            answered: VecDeque::new(),
             server,
         }
     }
@@ -322,8 +326,16 @@ impl PendingConnection {
         Some(framed.into())
     }
 
+    fn keep_answers(&mut self, answers: Vec<(i32, Bytes)>) {
+        self.answered.extend(
+            answers
+                .into_iter()
+                .map(|(id, payload)| RawPacket { id, payload }),
+        );
+    }
+
     /// `JavaConnectionPacketSentEvent` with the 26.3 packet. `(None, extras)` when cancelled.
-    async fn translate_outgoing(&self, packet_data: Bytes) -> (Option<Bytes>, Vec<Bytes>) {
+    async fn translate_outgoing(&mut self, packet_data: Bytes) -> (Option<Bytes>, Vec<Bytes>) {
         let Some(server) = self.translating_server() else {
             return (Some(packet_data), Vec::new());
         };
@@ -347,6 +359,7 @@ impl PendingConnection {
             payload,
         );
         event = server.plugin_manager.fire(&server, event).await;
+        self.keep_answers(std::mem::take(&mut event.answers));
         let extras = event
             .extra_packets
             .iter()
@@ -364,7 +377,7 @@ impl PendingConnection {
 
     /// `JavaConnectionPacketReceivedEvent` with the client's packet; handlers rewrite it to 26.3.
     /// `None` when cancelled.
-    async fn translate_incoming(&self, packet: &RawPacket) -> Option<RawPacket> {
+    async fn translate_incoming(&mut self, packet: &RawPacket) -> Option<RawPacket> {
         let unchanged = || RawPacket {
             id: packet.id,
             payload: packet.payload.clone(),
@@ -387,6 +400,7 @@ impl PendingConnection {
             packet.payload.clone(),
         );
         event = server.plugin_manager.fire(&server, event).await;
+        self.keep_answers(std::mem::take(&mut event.answers));
         (!event.cancelled).then(|| RawPacket {
             id: event.packet_id,
             payload: event.payload,
@@ -460,7 +474,22 @@ impl PendingConnection {
             return PacketHandlerResult::Stop;
         }
 
-        while let Some(packet) = self.get_packet().await {
+        loop {
+            // A plugin that translates may go through steps its client does not know.
+            if let Some(packet) = self.answered.pop_front() {
+                match self.handle_translated(server, &packet).await {
+                    Ok(Some(result)) => return result,
+                    Ok(None) => {}
+                    Err(error) => {
+                        warn!("A plugin answered for a client with a wrong packet: {error}");
+                        self.close();
+                    }
+                }
+                continue;
+            }
+            let Some(packet) = self.get_packet().await else {
+                break;
+            };
             if !self.packet_limiter.check_packet() {
                 warn!(
                     "Pending client {} exceeded packet rate limit (rate: {}/s)",
@@ -507,7 +536,14 @@ impl PendingConnection {
         let Some(packet) = self.translate_incoming(packet).await else {
             return Ok(None);
         };
-        let packet = &packet;
+        self.handle_translated(server, &packet).await
+    }
+
+    async fn handle_translated(
+        &mut self,
+        server: &Arc<Server>,
+        packet: &RawPacket,
+    ) -> Result<Option<PacketHandlerResult>, ReadingError> {
         match self.connection_state.load() {
             ConnectionState::HandShake => self.handle_handshake_packet(server, packet).await,
             ConnectionState::Status => self.handle_status_packet(server, packet).await,
