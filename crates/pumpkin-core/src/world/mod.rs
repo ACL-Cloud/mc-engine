@@ -3810,6 +3810,11 @@ impl World {
             return;
         }
 
+        // Emptied first: what plugins give in the event stays.
+        if !keep_inventory {
+            player.inventory.clear();
+        }
+
         // Notify plugins that the player has respawned (non-cancellable).
         if let Some(server) = self.server.upgrade() {
             server
@@ -3881,7 +3886,6 @@ impl World {
         player.reset_scoreboard_values_on_respawn(keep_inventory);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
-            player.inventory.clear();
         }
 
         player.get_entity().set_pos(position);
