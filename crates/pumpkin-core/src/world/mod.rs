@@ -4186,7 +4186,9 @@ impl World {
         let java = CPlayerInfoUpdate::new(Self::TAB_LIST_ADD_FLAGS, &entry);
         if let Some(server) = self.server.upgrade() {
             let players = server.player_list();
-            let recipients = players.iter().filter(|p| Some(p.gameprofile.id) != except);
+            let recipients = players
+                .iter()
+                .filter(|p| Some(p.gameprofile.id) != except && p.can_see(&profile.id));
             Self::broadcast_java_players(&java, recipients.clone());
             Self::send_bedrock_tab_list_visibility(&server, player, recipients);
         } else {
@@ -4196,8 +4198,48 @@ impl World {
                 self.players
                     .load()
                     .iter()
-                    .filter(|p| Some(p.gameprofile.id) != except),
+                    .filter(|p| Some(p.gameprofile.id) != except && p.can_see(&profile.id)),
             );
+        }
+    }
+
+    pub(crate) fn hide_player_from(&self, player: &Player, viewer: &Player) {
+        if let Some(tracked) = self
+            .entity_tracker
+            .get_tracked_entity(player.get_entity().entity_id)
+        {
+            tracked.remove_player(viewer);
+        }
+        viewer.client.try_enqueue_packet_editioned(
+            &CRemovePlayerInfo::new(&[player.gameprofile.id]),
+            &player.bedrock_player_list_removal(),
+        );
+    }
+
+    pub(crate) fn show_player_to(&self, player: &Arc<Player>, viewer: &Player) {
+        let (Some(server), Some(viewer)) = (
+            self.server.upgrade(),
+            self.get_player_by_uuid(viewer.gameprofile.id),
+        ) else {
+            return;
+        };
+        // The client only spawns a player that is in its list.
+        match viewer.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                Self::enqueue_java_player_list_snapshot(
+                    &server,
+                    client,
+                    std::slice::from_ref(player),
+                    server.basic_config.allow_chat_reports,
+                );
+            }
+            _ => Self::send_bedrock_tab_list_visibility(&server, player, std::iter::once(&viewer)),
+        }
+        if let Some(tracked) = self
+            .entity_tracker
+            .get_tracked_entity(player.get_entity().entity_id)
+        {
+            tracked.update_player(&viewer, self);
         }
     }
 

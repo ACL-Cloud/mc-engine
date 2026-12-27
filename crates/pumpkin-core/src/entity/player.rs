@@ -5450,17 +5450,31 @@ impl Player {
 
     /// Takes the other player out of this player's tab list and world, also after it joins again.
     pub fn hide_player(&self, other_id: uuid::Uuid) {
-        self.hidden_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(other_id);
+        let hidden = other_id != self.gameprofile.id
+            && self
+                .hidden_players
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(other_id);
+        if hidden && let Some(other) = self.online_player(other_id) {
+            self.world().hide_player_from(&other, self);
+        }
     }
 
+    /// Undoes [`Self::hide_player`].
     pub fn show_player(&self, other_id: uuid::Uuid) {
-        self.hidden_players
+        let shown = self
+            .hidden_players
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&other_id);
+        if shown && let Some(other) = self.online_player(other_id) {
+            self.world().show_player_to(&other, self);
+        }
+    }
+
+    fn online_player(&self, id: uuid::Uuid) -> Option<Arc<Self>> {
+        self.world().server.upgrade()?.get_player_by_uuid(id)
     }
 
     pub fn can_see(&self, other_id: &uuid::Uuid) -> bool {

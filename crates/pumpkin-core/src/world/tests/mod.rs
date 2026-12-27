@@ -297,6 +297,77 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_player_leaves_the_list_and_the_world_of_its_viewer()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{EntityBase, ai::test_support};
+    use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+    use pumpkin_protocol::{
+        java::{
+            client::play::{CKeepAlive, CPlayerInfoUpdate, CRemovePlayerInfo},
+            packet_decoder::TCPNetworkDecoder,
+        },
+        packet::MultiVersionJavaPacket,
+    };
+    use pumpkin_util::{GameMode, math::vector3::Vector3};
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+    let java = viewer.client.java().ok_or("missing Java client")?;
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let vanished = server
+        .spawn_simulated_player_with_persistence(
+            &world,
+            "Vanished",
+            Vector3::new(0.0, 64.0, 0.0),
+            GameMode::Survival,
+            false,
+        )
+        .await?;
+    let id = vanished.player().gameprofile.id;
+    let tracked = world
+        .entity_tracker
+        .get_tracked_entity(vanished.player().get_entity().entity_id)
+        .ok_or("the simulated player is not tracked")?;
+    tracked.add_pairing(&viewer);
+    assert!(tracked.is_seen_by(&viewer.gameprofile.id));
+
+    let remove_id = CRemovePlayerInfo::to_id(CURRENT_MC_VERSION);
+    let add_id = CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION);
+    for (hide, marker, expected) in [(true, 1, remove_id), (false, 2, add_id)] {
+        assert!(java.try_send_packet(&CKeepAlive::new(100 + marker)));
+        test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            100 + marker,
+        )
+        .await?;
+        if hide {
+            viewer.hide_player(id);
+            tracked.update_players(std::slice::from_ref(&viewer), &world);
+            assert!(!tracked.is_seen_by(&viewer.gameprofile.id));
+        } else {
+            viewer.show_player(id);
+        }
+        assert_eq!(viewer.can_see(&id), !hide);
+        assert!(java.try_send_packet(&CKeepAlive::new(marker)));
+        let packets = test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            marker,
+        )
+        .await?;
+        let list: Vec<_> = packets
+            .iter()
+            .map(|packet| packet.id)
+            .filter(|&id| id == remove_id || id == add_id)
+            .collect();
+        assert_eq!(list, [expected]);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::{CPlayerList, World};
