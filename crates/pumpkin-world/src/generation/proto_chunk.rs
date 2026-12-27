@@ -35,9 +35,13 @@ use super::{
     },
 };
 use crate::biome::BiomeSupplier;
+use crate::biome::cached_chunk_resolver::ChunkBiomeResolver;
 use crate::chunk::format::LightContainer;
 use crate::chunk::palette::BlockPalette;
-use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections};
+use crate::chunk::{
+    BlockBiomes, ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections,
+    pack_block_biomes,
+};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
 use crate::generation::generator::StructureContext;
 use crate::generation::height_limit::HeightLimitView;
@@ -197,6 +201,8 @@ pub struct ProtoChunk {
     pub(crate) emitter_sections: SectionMask,
     feature_writes: Option<VanillaFeatureWrites>,
     pub flat_biome_map: Box<[u8]>,
+    /// See `ChunkSections::block_biomes`. Known from the surface stage on.
+    pub(crate) block_biomes: Option<BlockBiomes>,
     pub flat_surface_height_map: [i16; CHUNK_AREA],
     pub flat_ocean_floor_height_map: [i16; CHUNK_AREA],
     pub flat_surface_wg_height_map: [i16; CHUNK_AREA],
@@ -552,6 +558,7 @@ impl ProtoChunk {
             ]
             .into_boxed_slice(),
             flat_surface_height_map: default_heightmap,
+            block_biomes: None,
             flat_ocean_floor_height_map: default_heightmap,
             flat_surface_wg_height_map: unprimed_wg_heightmap,
             flat_ocean_floor_wg_height_map: unprimed_wg_heightmap,
@@ -665,6 +672,13 @@ impl ProtoChunk {
             .collect();
 
         proto_chunk.copy_sections_from(&chunk_data.section);
+        proto_chunk.block_biomes.clone_from(
+            &chunk_data
+                .section
+                .block_biomes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
         if saved_stage == StagedChunkEnum::Noise {
@@ -1555,6 +1569,29 @@ impl ProtoChunk {
         self.aquifer_sampler = noise_sampler.into_aquifer();
 
         self.stage = StagedChunkEnum::Noise;
+    }
+
+    /// Works out which biome each block has, while the biomes of all neighbours are at hand.
+    pub(crate) fn resolve_block_biomes(&mut self, biomes: &SurfaceBiomeNeighborhood) {
+        if biomes.single_biome().is_some() {
+            self.block_biomes = Some(Box::default());
+            return;
+        }
+        let min_y = i32::from(self.bottom_y());
+        let min_quart_y = biome_coords::from_block(min_y);
+        let max_quart_y = min_quart_y + (i32::from(self.height()) >> 2) - 1;
+        let resolver = ChunkBiomeResolver::from_noise_biomes(
+            pumpkin_util::math::vector2::Vector2::new(self.x, self.z),
+            min_y,
+            usize::from(self.height()) / BlockPalette::SIZE,
+            self.biome_mixer_seed,
+            |x, y, z| {
+                biomes
+                    .get_biome_id(x, y.clamp(min_quart_y, max_quart_y), z)
+                    .unwrap_or_default()
+            },
+        );
+        self.block_biomes = Some(pack_block_biomes(&resolver.fill_sections()));
     }
 
     pub(crate) fn step_to_surface(

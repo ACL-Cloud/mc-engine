@@ -250,7 +250,12 @@ impl Chunk {
             .collect::<Vec<_>>()
             .into_boxed_slice();
 
-        ChunkSections::from_palettes(block_sections, biome_sections, dimension.min_y)
+        ChunkSections::from_palettes(
+            block_sections,
+            biome_sections,
+            proto_chunk.block_biomes.clone(),
+            dimension.min_y,
+        )
     }
 
     fn build_level_heightmaps(proto_chunk: &ProtoChunk, min_y: i32) -> ChunkHeightmaps {

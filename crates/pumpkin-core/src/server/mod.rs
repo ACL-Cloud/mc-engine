@@ -1069,6 +1069,12 @@ impl Server {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             level_data.day_time = time.time_of_day;
             level_data.time = time.world_age;
+            drop(time);
+            world
+                .weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .store(&mut level_data.weather);
         }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())

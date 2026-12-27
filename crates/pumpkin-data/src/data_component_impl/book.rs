@@ -2,6 +2,7 @@ use crate::data_component_impl::DataComponentImpl;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
+use pumpkin_util::version::JavaMinecraftVersion;
 
 /// Reads a filterable text, which vanilla stores either as a plain string or as
 /// a compound with a `raw` field, e.g. `{raw: "A Partner"}`. The raw value is a
@@ -24,13 +25,21 @@ fn read_text(tag: &NbtTag) -> Option<String> {
     read_component(tag).map(TextComponent::get_text)
 }
 
+/// Vanilla reads these as plain strings. It drops the whole book for a component.
 fn text_tag(value: &str) -> NbtTag {
-    text_component_tag(&TextComponent::text(value.to_string()))
+    let mut compound = NbtCompound::new();
+    compound.put_string("raw", value.to_string());
+    NbtTag::Compound(compound)
 }
 
 fn text_component_tag(component: &TextComponent) -> NbtTag {
     let mut compound = NbtCompound::new();
-    compound.put("raw", NbtTag::Compound(component.0.to_nbt_compound()));
+    compound.put(
+        "raw",
+        component
+            .0
+            .to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
+    );
     NbtTag::Compound(compound)
 }
 
@@ -224,6 +233,24 @@ mod tests {
         let content = WrittenBookContentImpl::read_data(&tag).unwrap();
         assert_eq!(content.title, "Plain");
         assert_eq!(page_texts(&content.pages), ["plain page"]);
+    }
+
+    /// Vanilla drops the whole book when plain text is wrapped in a component.
+    #[test]
+    fn plain_text_is_saved_as_a_string() {
+        let saved = compound(&[
+            ("title", compound(&[("raw", NbtTag::String("T".into()))])),
+            ("author", NbtTag::String("A".into())),
+            ("generation", NbtTag::Int(1)),
+            ("pages", raw_list(&["one"])),
+            ("resolved", NbtTag::Byte(1)),
+        ]);
+        let book = WrittenBookContentImpl::read_data(&saved).unwrap();
+        assert_eq!(book.write_data(), saved);
+
+        let saved = compound(&[("pages", raw_list(&["draft"]))]);
+        let book = WritableBookContentImpl::read_data(&saved).unwrap();
+        assert_eq!(book.write_data(), saved);
     }
 
     #[test]

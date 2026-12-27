@@ -6405,16 +6405,17 @@ impl World {
     }
 
     pub fn get_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
-        if let Some(entity) = self.get_live_block_entity(block_pos) {
-            return Some(entity);
+        let entity = self.get_live_block_entity(block_pos).or_else(|| {
+            self.level
+                .read_chunk_sync(&block_pos.chunk_position(), |chunk| {
+                    self.promote_block_entity(chunk, block_pos)
+                })
+                .flatten()
+        })?;
+        if entity.unpacks_loot_on_access() && entity.has_loot_table() {
+            crate::block::blocks::chests::unpack_loot_table(self, &entity, None);
         }
-        let chunk_pos = block_pos.chunk_position();
-
-        self.level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                self.promote_block_entity(chunk, block_pos)
-            })
-            .flatten()
+        Some(entity)
     }
 
     fn promote_block_entity(

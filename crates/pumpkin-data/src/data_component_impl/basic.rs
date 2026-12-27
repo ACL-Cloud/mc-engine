@@ -154,11 +154,27 @@ impl ItemNameImpl {
         })
     }
 }
-impl DataComponentImpl for ItemNameImpl {
-    fn write_data(&self) -> NbtTag {
+impl ItemNameImpl {
+    /// The name as a text component: a translation for the names of the game, else plain text.
+    #[must_use]
+    pub fn to_component(&self) -> NbtTag {
+        let mut parts = self.name.splitn(3, '.');
+        let is_key = parts
+            .next()
+            .is_some_and(|kind| matches!(kind, "item" | "block" | "entity" | "filled_map"))
+            && parts.next().is_some_and(|part| !part.is_empty())
+            && !self.name.contains(char::is_whitespace);
+        if !is_key {
+            return NbtTag::String(self.name.to_string().into_boxed_str());
+        }
         let mut component = NbtCompound::new();
         component.put_string("translate", self.name.to_string());
         NbtTag::Compound(component)
+    }
+}
+impl DataComponentImpl for ItemNameImpl {
+    fn write_data(&self) -> NbtTag {
+        self.to_component()
     }
     fn get_hash(&self) -> i32 {
         get_str_hash(&self.name) as i32

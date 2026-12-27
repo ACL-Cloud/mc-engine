@@ -339,7 +339,7 @@ impl ConsumableImpl {
             .parse::<ConsumeAnimation>()
             .ok()?;
         let sound_event = get_optional_idor(compound, "sound");
-        let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(false);
+        let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(true);
         let opt_list = compound.get_list("on_consume_effects");
         let effects: Cow<'static, [ConsumeEffect]> = if let Some(effect_list) = opt_list {
             effect_list
@@ -594,14 +594,27 @@ pub struct PotionContentsImpl {
     pub custom_effects: Vec<StatusEffectInstance>,
     pub custom_name: Option<String>,
 }
+fn potion_id_of(name: &str) -> Option<i32> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    crate::potion::Potion::from_name(name).map(|potion| i32::from(potion.id))
+}
+
 impl PotionContentsImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
+        // The short form is just the name of the potion.
+        if let NbtTag::String(name) = tag {
+            return Some(Self {
+                potion_id: Some(potion_id_of(name)?),
+                custom_color: None,
+                custom_effects: Vec::new(),
+                custom_name: None,
+            });
+        }
         let compound = tag.extract_compound()?;
         let potion_id = if let Some(id) = compound.get_int("potion") {
             Some(id)
         } else if let Some(name) = compound.get_string("potion") {
-            let name = name.strip_prefix("minecraft:").unwrap_or(name);
-            crate::potion::Potion::from_name(name).map(|p| p.id as i32)
+            potion_id_of(name)
         } else {
             None
         };
@@ -650,7 +663,15 @@ impl DataComponentImpl for PotionContentsImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
         if let Some(potion_id) = self.potion_id {
-            compound.put_int("potion", potion_id);
+            match u8::try_from(potion_id)
+                .ok()
+                .and_then(crate::potion::Potion::from_id)
+            {
+                Some(potion) => {
+                    compound.put_string("potion", format!("minecraft:{}", potion.name));
+                }
+                None => compound.put_int("potion", potion_id),
+            }
         }
         if let Some(color) = self.custom_color {
             compound.put_int("custom_color", color);
@@ -782,8 +803,20 @@ impl DataComponentImpl for SuspiciousStewEffectsImpl {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataComponentImpl, PotionDurationScaleImpl};
+    use super::{DataComponentImpl, NbtTag, PotionContentsImpl, PotionDurationScaleImpl};
     use crate::item::Item;
+
+    #[test]
+    fn potions_are_saved_by_name() {
+        let short = NbtTag::String("minecraft:strong_healing".into());
+        let potion = PotionContentsImpl::read_data(&short).expect("the short form is a name");
+        let saved = potion.write_data();
+        let name = saved
+            .extract_compound()
+            .and_then(|tag| tag.get_string("potion"));
+        assert_eq!(name, Some("minecraft:strong_healing"));
+        assert_eq!(PotionContentsImpl::read_data(&saved), Some(potion));
+    }
 
     #[test]
     fn potion_duration_scale_round_trips_as_a_float() {

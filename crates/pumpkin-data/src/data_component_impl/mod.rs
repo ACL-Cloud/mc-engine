@@ -1200,6 +1200,36 @@ mod tests {
         );
     }
 
+    /// Values written by the official server come back the way it wrote them.
+    #[test]
+    fn vanilla_saved_components_are_kept() {
+        let mut star = NbtCompound::new();
+        star.put_string("shape", "burst".to_string());
+        star.put_list("colors", vec![NbtTag::Int(255), NbtTag::Int(99)]);
+        star.put_list("fade_colors", vec![NbtTag::Int(1)]);
+        star.put_bool("has_trail", true);
+        star.put_bool("has_twinkle", false);
+        let star = NbtTag::Compound(star);
+        let read = FireworkExplosionImpl::read_data(&star).unwrap();
+        assert_eq!(read.write_data(), star);
+
+        let plain = NbtTag::String("N".into());
+        assert_eq!(ItemNameImpl::read_data(&plain).unwrap().write_data(), plain);
+        let mut key = NbtCompound::new();
+        key.put_string("translate", "block.minecraft.ominous_banner".to_string());
+        let key = NbtTag::Compound(key);
+        assert_eq!(ItemNameImpl::read_data(&key).unwrap().write_data(), key);
+
+        let mut food = NbtCompound::new();
+        food.put_float("consume_seconds", 0.5);
+        food.put_string("animation", "drink".to_string());
+        assert!(
+            ConsumableImpl::read_data(&NbtTag::Compound(food))
+                .unwrap()
+                .consume_particles
+        );
+    }
+
     #[test]
     fn raw_nbt_components_round_trip() {
         let mut material = NbtCompound::new();
