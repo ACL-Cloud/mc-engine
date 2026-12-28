@@ -177,7 +177,8 @@ impl TryFrom<EntityTypeIndex> for &'static InternalEntityType {
 pub trait GeneratorBackend: Send + Sync {
     fn callback(
         self: Arc<Self>,
-        world: &World,
+        dimension: pumpkin_data::dimension::Dimension,
+        seed: u64,
         server: Arc<Server>,
         generator_id: u32,
     ) -> Arc<dyn CustomChunkGenerator>;
@@ -2062,7 +2063,12 @@ impl WorldHandle {
         let Some(server) = ctx.server.cloned() else {
             return;
         };
-        let generator = backend.callback(&self.0, server, generator_id);
+        let generator = backend.callback(
+            self.0.dimension.clone(),
+            self.0.level.seed.0,
+            server,
+            generator_id,
+        );
         self.0
             .level
             .set_world_gen(Arc::new(WorldGenerator::Custom(generator)));

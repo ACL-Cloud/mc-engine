@@ -748,6 +748,38 @@ impl Server {
             .try_create_world_with_seed(name, CoreDimension::from(dimension), seed)
     }
 
+    /// Opens or creates a world whose chunks this plugin makes, from the first one on. `generator_id`
+    /// is handed back with each chunk, as with `world.set-chunk-generator`. Returns an error if the
+    /// same world and dimension are already loaded.
+    #[api(blocking, since = "0.2.1")]
+    pub fn create_world_with_chunk_generator(
+        &self,
+        ctx: &HostContext<'_>,
+        name: String,
+        dimension: Dimension,
+        seed: Option<i64>,
+        generator_id: u32,
+    ) -> HostResult<Result<World, String>> {
+        let backend = ctx
+            .generators
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .ok_or("Generator backend unavailable")?;
+        Ok(self.0.create_world_with_generator(
+            name,
+            CoreDimension::from(dimension),
+            seed,
+            |existing| {
+                Ok(Arc::new(WorldGenerator::Custom(backend.callback(
+                    existing.dimension().clone(),
+                    existing.seed(),
+                    Arc::clone(&self.0),
+                    generator_id,
+                ))))
+            },
+        ))
+    }
+
     /// Opens or creates a world and attaches a hybrid worldgen worker before it generates chunks.
     /// A saved world supplies its vanilla noise settings and seed. An explicit seed overrides
     /// the saved one. Returns an error if the same world and dimension are already loaded.

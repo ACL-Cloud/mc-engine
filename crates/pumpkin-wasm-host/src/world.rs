@@ -6,7 +6,7 @@ use crate::pumpkin::plugin::game_rules::{
 };
 use crate::state::ChunkBuffer;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
-use pumpkin_plugin_host::world::{BiomeIndex, GeneratorBackend, World};
+use pumpkin_plugin_host::world::{BiomeIndex, GeneratorBackend};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -229,15 +229,16 @@ impl pumpkin_world::generation::generator::CustomChunkGenerator for WasmChunkGen
 impl GeneratorBackend for WasmPlugin {
     fn callback(
         self: Arc<Self>,
-        world: &World,
+        dimension: pumpkin_data::dimension::Dimension,
+        seed: u64,
         server: Arc<pumpkin_core::server::Server>,
         generator_id: u32,
     ) -> Arc<dyn pumpkin_world::generation::generator::CustomChunkGenerator> {
         Arc::new(WasmChunkGenerator {
             generator_id,
             plugin: self,
-            dimension: world.dimension.clone(),
-            seed: world.level.seed.0,
+            dimension,
+            seed,
             server,
         })
     }
