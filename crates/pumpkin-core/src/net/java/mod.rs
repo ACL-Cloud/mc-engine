@@ -1015,6 +1015,25 @@ impl JavaClient {
         self.queue_outgoing(OutgoingPacket::normal(packet_data), packet_len)
     }
 
+    /// Like [`Self::try_enqueue_raw_packet_direct`], ahead of the packets that plugins have
+    /// not been shown yet. A plugin that numbers its packets gets the answers in its order.
+    pub fn try_enqueue_raw_packet_first(&self, packet_id: i32, payload: &[u8]) -> bool {
+        if !self.shown_ahead.is_used() {
+            return self.try_enqueue_raw_packet_direct(packet_id, payload);
+        }
+        if self.close_token.is_cancelled() {
+            return false;
+        }
+        let Some(packet_data) = frame_packet(packet_id, payload) else {
+            return false;
+        };
+        let Some(packet_len) = self.reserve_bytes(packet_data.len()) else {
+            return false;
+        };
+        self.shown_ahead.push_first(packet_data);
+        self.queue_outgoing(OutgoingPacket::First, packet_len)
+    }
+
     /// `false` once the writer is gone. Then the connection is closed.
     fn queue_outgoing(&self, packet: OutgoingPacket, packet_len: usize) -> bool {
         if self.outgoing_packet_queue_send.send(packet).is_ok() {

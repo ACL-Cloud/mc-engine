@@ -3324,6 +3324,13 @@ impl JavaPlayer {
         Ok(())
     }
 
+    /// Like `send_raw_packet`, but before the packets that plugins have not been shown yet.
+    pub fn send_raw_packet_first(&self, packet_id: i32, payload: &[u8]) -> HostResult<()> {
+        let client = self.0.client.java().ok_or("Not a java player")?;
+        client.try_enqueue_raw_packet_first(packet_id, payload);
+        Ok(())
+    }
+
     /// Handles a serverbound packet as if the client had sent it, without asking plugins again.
     pub fn receive_raw_packet(&self, packet_id: i32, payload: &[u8]) -> HostResult<()> {
         self.0.client.java().ok_or("Not a java player")?;

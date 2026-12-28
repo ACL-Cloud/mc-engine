@@ -106,6 +106,8 @@ pub(super) struct ShownAhead {
     viewer: OnceLock<(Weak<Player>, Weak<Server>)>,
     /// By the address of the packet's bytes, in the order of the packets.
     answers: std::sync::Mutex<VecDeque<(usize, Replacement)>>,
+    /// Packets of plugins that go before those they have not been shown.
+    first: std::sync::Mutex<Vec<Bytes>>,
 }
 
 impl ShownAhead {
@@ -115,6 +117,44 @@ impl ShownAhead {
     pub(super) fn set_viewer(&self, player: &Arc<Player>, server: &Arc<Server>) {
         self.viewer
             .get_or_init(|| (Arc::downgrade(player), Arc::downgrade(server)));
+    }
+
+    pub(super) fn is_used(&self) -> bool {
+        self.viewer.get().is_some()
+    }
+
+    /// An `OutgoingPacket::First` in the queue must follow.
+    pub(super) fn push_first(&self, data: Bytes) {
+        self.first
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(data);
+    }
+
+    fn has_first(&self) -> bool {
+        !self
+            .first
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    fn take_first(&self) -> impl Iterator<Item = FramePacket> + use<> {
+        std::mem::take(
+            &mut *self
+                .first
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_iter()
+        .map(|data| FramePacket {
+            reserved: data.len(),
+            group: PacketGroup::Single,
+            data,
+            transform: None,
+            completion: None,
+            chunk_batch: None,
+        })
     }
 
     /// Asks the plugins about `packets`, one answer for each.
@@ -272,6 +312,8 @@ pub(super) enum OutgoingPacket {
         completion: Option<Completion>,
         chunk_batch: Option<ChunkBatchPacket>,
     },
+    /// There is something in `ShownAhead::first`.
+    First,
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
 }
@@ -351,6 +393,7 @@ impl OutgoingPacket {
     fn ingest(self, flush_request: &mut FlushRequest, packets: &mut VecDeque<FramePacket>) {
         match self {
             Self::Flush => *flush_request = flush_request.merge(FlushRequest::Always),
+            Self::First => *flush_request = flush_request.merge(FlushRequest::IfNotSuspended),
             Self::Data {
                 data,
                 reserved,
@@ -732,7 +775,7 @@ fn drain_until_barrier(
     let mut disconnected = false;
     match first {
         OutgoingPacket::Flush => flush_request = FlushRequest::Always,
-        packet @ OutgoingPacket::Data { .. } => {
+        packet => {
             packet.ingest(&mut flush_request, &mut packets);
             loop {
                 match packet_receiver.try_recv() {
@@ -765,6 +808,7 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
     while let Some(mut packet) = packets.pop_front() {
         if packet.transform.is_some() {
             if shown == 0 {
+                ready.extend(ctx.ahead.take_first());
                 writer = write_ready_frames(writer, &mut ready, state, ctx).await?;
                 if !state.on_flush.is_empty() {
                     state.flush_pending(&mut writer, ctx).await.ok()?;
@@ -791,6 +835,7 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
             ready.push_back(packet);
         }
     }
+    ready.extend(ctx.ahead.take_first());
     write_ready_frames(writer, &mut ready, state, ctx).await
 }
 
@@ -915,7 +960,7 @@ pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 's
         let (flush_request, packets_to_frame, disconnected) =
             drain_until_barrier(first, &mut packet_receiver);
 
-        if !packets_to_frame.is_empty() {
+        if !packets_to_frame.is_empty() || ctx.ahead.has_first() {
             match write_or_close(writer, packets_to_frame, &mut state, &ctx).await {
                 WriteOutcome::Open(returned) => writer = returned,
                 WriteOutcome::Closing(returned, deadline) => {
@@ -963,7 +1008,7 @@ async fn drain_on_close<W: AsyncWrite + Unpin + Send + 'static>(
 
     // Stalled peer give up like `kick_explicit`.
     let _ = tokio::time::timeout_at(deadline, async move {
-        if !packets.is_empty() {
+        if !packets.is_empty() || ctx.ahead.has_first() {
             writer = write_queued_frames(writer, packets, &mut state, ctx).await?;
         }
         state.flush_pending(&mut writer, ctx).await.ok()
@@ -1905,6 +1950,59 @@ mod tests {
 
         // Close during the stall
         writer.abort();
+    }
+
+    /// What a plugin sends goes before the packets it has not been shown, after those it has.
+    #[tokio::test(start_paused = true)]
+    async fn first_packets_go_before_those_not_shown() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ahead = Arc::new(ShownAhead::default());
+        let writer = tokio::spawn(run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            0,
+            Arc::new(AtomicBool::new(false)),
+            ahead.clone(),
+        ));
+        let watched = |id: u8, sent: Option<u8>| {
+            let ahead = ahead.clone();
+            OutgoingPacket::normal(Bytes::from(vec![id])).with_transform(Some(Box::new(
+                move |data| {
+                    if let Some(sent) = sent {
+                        ahead.push_first(Bytes::from(vec![sent]));
+                    }
+                    Box::pin(async move {
+                        Transformed {
+                            packet: Some(data),
+                            extras: Vec::new(),
+                        }
+                    })
+                },
+            )))
+        };
+        tx.send(watched(1, Some(9))).unwrap();
+        tx.send(watched(2, None)).unwrap();
+        ahead.push_first(Bytes::from_static(&[8]));
+        tx.send(OutgoingPacket::First).unwrap();
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(1), writer)
+            .await
+            .expect("the writer ends with its queue")
+            .unwrap();
+        let ids: Vec<u8> = writes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .chunks(2)
+            .map(|frame| frame[1])
+            .collect();
+        assert_eq!(ids, [8, 1, 9, 2]);
     }
 
     /// `kick_explicit` closes on completion: must not fire while the frame sits in the buffer.
