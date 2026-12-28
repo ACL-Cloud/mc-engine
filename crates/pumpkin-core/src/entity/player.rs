@@ -8330,6 +8330,28 @@ impl Player {
             .store(current_id % 100 + 1, Ordering::Relaxed);
     }
 
+    /// Shows another title on the open container, whose content and clicks stay as they are.
+    pub fn set_screen_title(&self, title: &TextComponent) {
+        let screen_handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut screen_handler = screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The player's own inventory has no title.
+        let Some(window_type) = screen_handler.window_type() else {
+            return;
+        };
+        self.try_send_client_packet(&COpenScreen::new(
+            screen_handler.sync_id().into(),
+            (window_type as i32).into(),
+            title,
+        ));
+        screen_handler.sync_state();
+    }
+
     pub fn close_handled_screen(&self) {
         let (sync_id, bedrock_window_type) = {
             let current_handler_guard = self

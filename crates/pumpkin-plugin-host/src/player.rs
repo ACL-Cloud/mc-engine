@@ -1987,6 +1987,12 @@ impl Player {
         self.0.open_handled_screen_direct(screen_handler, &title);
     }
 
+    /// Shows another title on the player's open container.
+    #[api(blocking)]
+    pub fn set_inventory_title(&self, title: TextComponent) {
+        self.0.set_screen_title(&title);
+    }
+
     /// Closes the player's currently open container or GUI screen.
     #[api(blocking)]
     pub fn close_inventory(&self) {
