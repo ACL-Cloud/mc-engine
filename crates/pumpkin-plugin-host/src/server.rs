@@ -728,6 +728,19 @@ impl Server {
         dispatcher.handle_command(&native_sender.into_source(&self.0), command);
     }
 
+    /// Runs a command with the rights of the console, under another name. Returns what it answers,
+    /// which is shown nowhere else.
+    #[api(blocking, since = "0.2.1")]
+    pub fn execute_command_as(&self, command: &str, name: String) -> Vec<TextComponent> {
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut source = CoreCommandSender::Collector(Arc::clone(&lines)).into_source(&self.0);
+        source.display_name = TextComponent::text(name.clone());
+        source.name = name;
+        self.0.command_dispatcher.load().handle_command(&source, command);
+        drop(source);
+        std::mem::take(&mut *lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
     /// Creates or loads a world by its name and dimension.
     /// If a world with the given name already exists, it will be returned.
     #[api(blocking)]

@@ -344,7 +344,7 @@ impl CommandSender {
     #[must_use]
     pub fn get_command_sender_type(&self) -> CommandSenderType {
         match self.0.clone() {
-            Sender::Console => CommandSenderType::Console,
+            Sender::Console | Sender::Collector(_) => CommandSenderType::Console,
             Sender::Player(player) => CommandSenderType::Player(player),
             Sender::CommandBlock(block_entity, world, _) => {
                 CommandSenderType::CommandBlock((block_entity, world))
