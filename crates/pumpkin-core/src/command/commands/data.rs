@@ -153,10 +153,14 @@ pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
             keys.sort();
             for (index, key) in keys.into_iter().take(128).enumerate() {
                 let tag = &value.child_tags[key];
+                let plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
+                let name = if !key.is_empty() && key.chars().all(plain) {
+                    format!("{key}: ")
+                } else {
+                    format!("\"{}\": ", key.replace('"', "\\\""))
+                };
                 content = content
-                    .add_child(
-                        TextComponent::text(format!("{key}: ")).color_named(NamedColor::Aqua),
-                    )
+                    .add_child(TextComponent::text(name).color_named(NamedColor::Aqua))
                     .add_child(snbt_colorful_display(tag, 0));
                 if index < value.child_tags.len() - 1 {
                     content = content.add_child(TextComponent::text(", "));
