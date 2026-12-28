@@ -578,7 +578,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.run_command(source, input);
     }
 
-    fn run_command<'a>(&'a self, source: &S, input: &'a str) {
+    fn run_command<'a>(&'a self, source: &S, mut input: &'a str) {
+        // Plugins and owners of Bukkit servers also name the game's commands in full, `minecraft:tp`.
+        if let Some(short) = input.strip_prefix("minecraft:")
+            && !self.has_command(input.split_whitespace().next().unwrap_or(""))
+        {
+            input = short;
+        }
         // A command that has been turned off in the configuration must behave as
         // if it does not exist, so we report the usual "unknown command" error
         // before either dispatcher gets a chance to run it.
