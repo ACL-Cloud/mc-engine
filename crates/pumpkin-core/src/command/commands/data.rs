@@ -254,6 +254,13 @@ impl DataAccessor for EntityDataAccessor {
     fn get_data(&self) -> Result<NbtCompound, CommandSyntaxError> {
         let mut nbt = NbtCompound::new();
         self.entity.write_nbt(&mut nbt);
+        // The command alone shows it, it is not saved with the player.
+        if let Some(player) = self.entity.get_player() {
+            let held = player.inventory().held_item();
+            if !held.is_empty() {
+                nbt.put("SelectedItem", held.write_item_stack_template());
+            }
+        }
         Ok(nbt)
     }
 
