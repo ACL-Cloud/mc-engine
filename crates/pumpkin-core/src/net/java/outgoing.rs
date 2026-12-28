@@ -15,11 +15,11 @@ use bytes::Bytes;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
     MAX_PACKET_SIZE, PacketEncodeError,
-    ser::NetworkReadExt,
     java::{
         client::play::CChunkBatchEnd,
         packet_encoder::{TCPNetworkEncoder, serialize_packet},
     },
+    ser::NetworkReadExt,
 };
 use tokio::io::AsyncWrite;
 use tokio::sync::{
@@ -273,6 +273,31 @@ impl ChunkBatchPacket {
         }
     }
 
+    /// The part of `prepare` for a packet plugins have answered about. They may have put it among
+    /// packets of their own. Returns whether it was dropped.
+    fn settle(&self, original: &Bytes, data: &mut Option<Bytes>, extras: &mut Vec<Bytes>) -> bool {
+        let id = |mut packet: &[u8]| packet.get_var_int().map(|id| id.0).ok();
+        let kind = id(original);
+        let is_it = |extra: &Bytes| kind.is_some() && id(extra) == kind;
+        if let Self::Start(batch) = self
+            && (data.is_some() || extras.iter().any(is_it))
+        {
+            batch.started.store(true, Ordering::Relaxed);
+        }
+        let mut current = original.clone();
+        if self.prepare(&mut current) {
+            for packet in data.iter_mut().chain(extras.iter_mut()) {
+                if *packet == *original {
+                    *packet = current.clone();
+                }
+            }
+        } else {
+            *data = None;
+            extras.retain(|extra| !is_it(extra));
+        }
+        data.is_none() && !extras.iter().any(is_it)
+    }
+
     fn prepare(&self, data: &mut Bytes) -> bool {
         match self {
             Self::Start(_) => true,
@@ -476,11 +501,12 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
     // Assembling an unobserved bundle cannot reenter the writer.
     let active = (!matches!(packet.group, PacketGroup::Bundle { observed: false }))
         .then(|| ActiveTransform::new(&ctx.in_transform));
+    let original = packet.data.clone();
     let transformed = transform(std::mem::take(&mut packet.data));
     tokio::pin!(transformed);
     let Transformed {
-        packet: data,
-        extras,
+        packet: mut data,
+        mut extras,
     } = tokio::select! {
         biased;
         () = ctx.close_token.cancelled() => {
@@ -511,6 +537,12 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         }));
         return Some(());
     }
+    if let Some(batch) = packet.chunk_batch.take()
+        && batch.settle(&original, &mut data, &mut extras)
+    {
+        // A chunk that never leaves is not in the count the client gets.
+        packet.chunk_batch = Some(batch);
+    }
     if let Some(data) = data {
         // A bigger replacement counts its growth, under the same limit.
         let growth = data.len().saturating_sub(packet.reserved);
@@ -520,9 +552,6 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         }
         packet.reserved += growth;
         packet.data = data;
-        if let Some(ChunkBatchPacket::Start(batch)) = &packet.chunk_batch {
-            batch.started.store(true, Ordering::Relaxed);
-        }
         ready.push_back(packet);
     } else {
         packet.discard(ctx);
@@ -821,7 +850,9 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
             shown -= 1;
         }
         // The writer resolves batch packets in order, even across flush barriers.
-        if let Some(batch) = &packet.chunk_batch
+        // Those plugins look at wait for the answer, which may hold packets of their own.
+        if packet.transform.is_none()
+            && let Some(batch) = &packet.chunk_batch
             && !batch.prepare(&mut packet.data)
         {
             packet.discard(ctx);
@@ -2005,6 +2036,62 @@ mod tests {
             .map(|frame| frame[1])
             .collect();
         assert_eq!(ids, [8, 1, 9, 2]);
+    }
+
+    /// A plugin that adds its own packet to those of a chunk batch loses neither.
+    #[tokio::test(start_paused = true)]
+    async fn chunk_batch_goes_with_the_packets_of_plugins() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = tokio::spawn(run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            0,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(ShownAhead::default()),
+        ));
+        let batch = Arc::new(ChunkBatch::new(false));
+        for (id, part) in [
+            (13, ChunkBatchPacket::Start(batch.clone())),
+            (47, ChunkBatchPacket::Chunk(batch.clone())),
+            (12, ChunkBatchPacket::End(batch.clone(), 1)),
+        ] {
+            let transform: Transform = Box::new(move |data| {
+                Box::pin(async move {
+                    Transformed {
+                        packet: None,
+                        extras: vec![data, Bytes::from_static(&[63])],
+                    }
+                })
+            });
+            tx.send(OutgoingPacket::Data {
+                data: Bytes::from(vec![id]),
+                reserved: 1,
+                group: PacketGroup::Single,
+                transform: Some(transform),
+                completion: None,
+                chunk_batch: Some(part),
+            })
+            .unwrap();
+        }
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(1), writer)
+            .await
+            .expect("the writer ends with its queue")
+            .unwrap();
+        let ids: Vec<u8> = writes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .chunks(2)
+            .map(|frame| frame[1])
+            .collect();
+        assert_eq!(ids, [13, 63, 47, 63, 12, 63]);
     }
 
     /// `kick_explicit` closes on completion: must not fire while the frame sits in the buffer.
