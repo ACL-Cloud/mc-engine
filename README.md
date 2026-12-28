@@ -8,7 +8,7 @@
 > Work in progress, not ready for a server you care about. This is not an official Pumpkin release: please report problems
 > [here](https://github.com/ACL-Cloud/mc-engine/issues), not to the Pumpkin team.
 
-**77 of the 100 most used plugins work today**, compared with a real Paper server: see the
+**78 of the 100 most used plugins work today**, compared with a real Paper server: see the
 [compatibility table](https://github.com/ACL-Cloud/mc-translate/blob/main/COMPATIBILITY.md).
 
 ### What we changed
