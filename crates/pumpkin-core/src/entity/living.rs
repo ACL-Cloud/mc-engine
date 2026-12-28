@@ -2062,11 +2062,11 @@ impl LivingEntity {
             added,
             bedrock_event,
         );
-        let chunk_pos = self.entity.chunk_pos.load();
+        // By chunk, a player who has just been teleported would miss its own effect: it does not watch the new chunk yet.
         self.entity
             .world
             .load()
-            .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+            .send_to_tracking_players_and_self_editioned(&self.entity, &je_packet, &be_packet);
     }
 
     /// Vanilla `onEffectUpdated` reaches only the entity's own player
