@@ -94,7 +94,7 @@ impl CommandExecutor for ForceloadAddExecutor {
 
         world.update_active_chunks();
 
-        let dimension_name = world.dimension.minecraft_name.to_string();
+        let dimension_name = world.client_name().to_string();
 
         let text = if total_chunks == 1 {
             TextComponent::translate_cross(
@@ -186,7 +186,7 @@ impl CommandExecutor for ForceloadRemoveExecutor {
 
         world.update_active_chunks();
 
-        let dimension_name = world.dimension.minecraft_name.to_string();
+        let dimension_name = world.client_name().to_string();
 
         let text = if total_chunks == 1 {
             TextComponent::translate_cross(
@@ -245,7 +245,7 @@ impl CommandExecutor for ForceloadRemoveAllExecutor {
 
         world.update_active_chunks();
 
-        let dimension_name = world.dimension.minecraft_name.to_string();
+        let dimension_name = world.client_name().to_string();
 
         let text = TextComponent::translate_cross(
             translation::java::COMMANDS_FORCELOAD_REMOVED_ALL,
@@ -285,7 +285,7 @@ impl CommandExecutor for ForceloadQueryExecutor {
             forced.contains(&chunk_pos)
         };
 
-        let dimension_name = world.dimension.minecraft_name.to_string();
+        let dimension_name = world.client_name().to_string();
 
         if is_forced {
             let text = TextComponent::translate_cross(
@@ -325,7 +325,7 @@ impl CommandExecutor for ForceloadQueryExecutor {
                 translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
                 translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
                 [TextComponent::text(
-                    world.dimension.minecraft_name.to_string(),
+                    world.client_name().to_string(),
                 )],
             );
             context.source.send_error(text);
@@ -336,7 +336,7 @@ impl CommandExecutor for ForceloadQueryExecutor {
                     translation::java::COMMANDS_FORCELOAD_LIST_SINGLE,
                     translation::java::COMMANDS_FORCELOAD_LIST_SINGLE,
                     [
-                        TextComponent::text(world.dimension.minecraft_name.to_string()),
+                        TextComponent::text(world.client_name().to_string()),
                         TextComponent::text(list_str),
                     ],
                 )
@@ -346,7 +346,7 @@ impl CommandExecutor for ForceloadQueryExecutor {
                     translation::java::COMMANDS_FORCELOAD_LIST_MULTIPLE,
                     [
                         TextComponent::text(all_forced.len().to_string()),
-                        TextComponent::text(world.dimension.minecraft_name.to_string()),
+                        TextComponent::text(world.client_name().to_string()),
                         TextComponent::text(list_str),
                     ],
                 )
