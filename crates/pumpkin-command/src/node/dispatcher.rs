@@ -372,7 +372,8 @@ impl<S: CommandSource> CommandDispatcher<S> {
         // execution path, not just `handle_command`. This backstop covers
         // programmatic callers such as `/execute run <command>`, which reach the
         // dispatcher here without going through `handle_command`.
-        if self.is_disabled(Self::command_name(input)) {
+        let name = Self::command_name(input);
+        if self.is_disabled(name.strip_prefix("minecraft:").unwrap_or(name)) {
             return Err(Self::unknown_command_error(&reader));
         }
 
@@ -463,6 +464,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let source = context_so_far.source.clone();
         let mut errors: FxHashMap<NodeId, CommandSyntaxError> = FxHashMap::default();
         let mut potentials: Vec<ParsingResult<'a, S>> = Vec::new();
+        // The commands of the game can be named in full, `minecraft:tp`, which plugins and owners of Bukkit servers do.
+        if node == ROOT_NODE_ID
+            && let Some(short) = original_reader.remaining_part().strip_prefix("minecraft:")
+            && self.has_command(short.split_whitespace().next().unwrap_or(""))
+        {
+            original_reader.set_cursor(original_reader.cursor() + "minecraft:".len());
+        }
         let cursor = original_reader.cursor();
 
         for child in self.tree.get_relevant_nodes(original_reader, node) {
@@ -578,13 +586,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.run_command(source, input);
     }
 
-    fn run_command<'a>(&'a self, source: &S, mut input: &'a str) {
-        // Plugins and owners of Bukkit servers also name the game's commands in full, `minecraft:tp`.
-        if let Some(short) = input.strip_prefix("minecraft:")
-            && !self.has_command(input.split_whitespace().next().unwrap_or(""))
-        {
-            input = short;
-        }
+    fn run_command<'a>(&'a self, source: &S, input: &'a str) {
         // A command that has been turned off in the configuration must behave as
         // if it does not exist, so we report the usual "unknown command" error
         // before either dispatcher gets a chance to run it.
@@ -1041,6 +1043,19 @@ mod test {
         let source = DummySource::dummy();
         let result = dispatcher.execute_input("unknown", &source);
         assert!(result.is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND));
+    }
+
+    #[test]
+    fn the_commands_of_the_game_have_a_full_name() {
+        let mut dispatcher = CommandDispatcher::new();
+        dispatcher.register(
+            CommandArgumentBuilder::new("answer", "Always 42")
+                .executes(|_: &CommandContext<'_, DummySource>| -> CommandExecutorResult { Ok(42) })
+                .build(),
+        );
+        let source = DummySource::dummy();
+        assert_eq!(dispatcher.execute_input("minecraft:answer", &source), Ok(42));
+        assert!(dispatcher.execute_input("minecraft:question", &source).is_err());
     }
 
     #[test]
