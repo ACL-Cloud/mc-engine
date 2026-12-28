@@ -1,3 +1,45 @@
+# mc-engine
+
+**A Minecraft server in Rust that runs Java plugins without Java.** This is a modified version of
+[Pumpkin](https://github.com/Pumpkin-MC/Pumpkin), maintained by [ACLClouds](https://aclclouds.com). It works together with
+[mc-translate](https://github.com/ACL-Cloud/mc-translate), which turns Bukkit, Spigot and Paper plugins into native programs.
+
+> [!WARNING]
+> Work in progress, not ready for a server you care about. This is not an official Pumpkin release: please report problems
+> [here](https://github.com/ACL-Cloud/mc-engine/issues), not to the Pumpkin team.
+
+**61 of the 100 most used plugins work today**, compared with a real Paper server: see the
+[compatibility table](https://github.com/ACL-Cloud/mc-translate/blob/main/COMPATIBILITY.md).
+
+### What we changed
+
+- **Plugins**: many more events and operations for native plugins (saved data of entities and blocks, trades, menus, packets, worlds made by a
+  plugin), so that translated plugins see what they see on Paper.
+- **Saves**: the world and the players survive a crash, a power cut or a full disk, and the official server can read the worlds back.
+- **Memory**: given back to the system after players leave.
+- **Movement**: moves through blocks or into unloaded chunks are refused.
+- **Commands**: spawn, homes, teleport requests and moderation are built in. `server.properties` is read.
+
+Every change since Pumpkin commit `07c5eb107` is visible with
+`git log 07c5eb107981e8d8128d55bffa96ed9d1b480b6d..main`.
+
+### Build
+
+```sh
+tools/build-release.sh out    # Rust toolchain, a C compiler, cmake and mold
+```
+
+Minecraft Java 26.4.1 only. License: [GPL-3.0](LICENSE), like Pumpkin. Not associated with Mojang or Microsoft.
+
+### Help
+
+Open an issue with the exact steps, what the official server does and what this one does. Fixes that are useful to every Pumpkin user are best
+proposed to [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) too, by a person who tested them in the game, following their rules.
+
+---
+
+*The README of Pumpkin follows.*
+
 <div align="center">
 
 # Pumpkin
