@@ -218,7 +218,7 @@ impl ShownAhead {
             .viewer
             .get()
             .and_then(|(player, server)| Some((player.upgrade()?, server.upgrade()?)));
-        let Some((player, server)) = viewer.filter(|_| data.len() > 1) else {
+        let Some((player, server)) = viewer else {
             return 1;
         };
         // A handler sending to this client cannot wait on its own writer.
@@ -815,6 +815,8 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
                 }
                 let next = ShownAhead::next(std::iter::once(&packet).chain(&packets));
                 shown = ctx.ahead.show(next, ctx).await;
+                // Sent before plugins saw these packets, but not yet here when the writer asked.
+                ready.extend(ctx.ahead.take_first());
             }
             shown -= 1;
         }
