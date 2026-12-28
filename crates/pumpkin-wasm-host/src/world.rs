@@ -131,6 +131,7 @@ impl WasmChunkGenerator {
             proto_chunk: Arc::clone(&shared_proto_chunk),
         };
 
+        let made_chunk = Arc::clone(&shared_proto_chunk);
         let plugin = Arc::clone(&self.plugin);
         let generator_id = self.generator_id;
         let run = async {
@@ -153,10 +154,17 @@ impl WasmChunkGenerator {
                                 buffer_resource,
                             )
                             .await;
+                        // The guest has dropped its buffer by now, and the number may have gone
+                        // to the buffer of another chunk made at the same time.
                         guest.with(|mut store| {
-                            let _ = store.data_mut().resource_table.delete::<ChunkBuffer>(
-                                wasmtime::component::Resource::new_own(buffer_rep),
-                            );
+                            let table = &mut store.data_mut().resource_table;
+                            let buffer = wasmtime::component::Resource::new_own(buffer_rep);
+                            if table
+                                .get::<ChunkBuffer>(&buffer)
+                                .is_ok_and(|left| Arc::ptr_eq(&left.proto_chunk, &made_chunk))
+                            {
+                                let _ = table.delete(buffer);
+                            }
                         });
                         result
                     })
