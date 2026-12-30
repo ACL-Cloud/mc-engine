@@ -1,9 +1,9 @@
 //! Plugin event helpers on `World`.
 
-use crate::plugin::api::events::{Cancellable, Payload};
 use crate::plugin::api::events::world::{
     chunk_load::ChunkLoad, chunk_populate::ChunkPopulateEvent, chunk_unload::ChunkUnloadEvent,
 };
+use crate::plugin::api::events::{Cancellable, Payload};
 use crate::world::World;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;

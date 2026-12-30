@@ -43,7 +43,10 @@ impl EventContext {
             .push(entity.clone());
         let result = event();
         let mut entities = self.entities.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(index) = entities.iter().rposition(|e| e.get_entity().entity_id == id) {
+        if let Some(index) = entities
+            .iter()
+            .rposition(|e| e.get_entity().entity_id == id)
+        {
             entities.remove(index);
         }
         result

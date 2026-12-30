@@ -324,9 +324,7 @@ impl CommandExecutor for ForceloadQueryExecutor {
             let text = TextComponent::translate_cross(
                 translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
                 translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
-                [TextComponent::text(
-                    world.client_name().to_string(),
-                )],
+                [TextComponent::text(world.client_name().to_string())],
             );
             context.source.send_error(text);
         } else {

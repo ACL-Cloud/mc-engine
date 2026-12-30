@@ -309,7 +309,9 @@ impl CommandSender {
     #[must_use]
     pub fn get_locale(&self) -> Locale {
         match self {
-            Self::CommandBlock(..) | Self::Console | Self::Collector(_) | Self::Dummy => Locale::EnUs, // Default locale for console
+            Self::CommandBlock(..) | Self::Console | Self::Collector(_) | Self::Dummy => {
+                Locale::EnUs
+            } // Default locale for console
             Self::Player(player) => {
                 Locale::from_str(&player.config.load().locale).unwrap_or(Locale::EnUs)
             }

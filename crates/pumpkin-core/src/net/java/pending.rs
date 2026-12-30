@@ -264,7 +264,9 @@ impl PendingConnection {
         self.verify_token.is_some()
             && self.connection_state.load() == ConnectionState::Login
             && packet.id
-                == pumpkin_protocol::java::server::login::SEncryptionResponse::to_id(CURRENT_MC_VERSION)
+                == pumpkin_protocol::java::server::login::SEncryptionResponse::to_id(
+                    CURRENT_MC_VERSION,
+                )
     }
 
     /// Encoded as `CURRENT_MC_VERSION`. `JavaConnectionPacketSentEvent` can rewrite it.

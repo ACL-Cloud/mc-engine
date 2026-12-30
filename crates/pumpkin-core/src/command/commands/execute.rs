@@ -123,9 +123,7 @@ fn execute_in_modifier(context: &CommandContext) -> crate::command::node::Redire
     let dimension_name = dimension_key.identifier.to_string();
     let server = context.server();
     let worlds = server.worlds.load();
-    let target_world = worlds
-        .iter()
-        .find(|w| w.client_name() == dimension_name);
+    let target_world = worlds.iter().find(|w| w.client_name() == dimension_name);
 
     target_world.map_or_else(
         || Err(ERROR_INVALID_DIMENSION.create_without_context(TextComponent::text(dimension_name))),
