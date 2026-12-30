@@ -28,7 +28,17 @@ impl PendingConnection {
         shared_secret: &[u8],
         verify_token: &[u8],
     ) -> Result<(StreamKeys, String), EncryptionError> {
-        self.verify_encryption_token(server, verify_token).await?;
+        // 1.19 to 1.19.2 sign the token with the key of the account instead. The session server
+        // still checks the account against the shared secret.
+        let version = self.version.load();
+        let signed = verify_token.is_empty()
+            && (JavaMinecraftVersion::V_1_19..JavaMinecraftVersion::V_1_19_3).contains(&version)
+            && server.advanced_config.networking.java.online_mode;
+        if signed {
+            self.verify_token = None;
+        } else {
+            self.verify_encryption_token(server, verify_token).await?;
+        }
         let secret: [u8; 16] = server
             .decrypt(shared_secret)
             .await?

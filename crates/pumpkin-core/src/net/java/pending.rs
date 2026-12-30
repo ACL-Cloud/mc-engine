@@ -252,23 +252,36 @@ impl PendingConnection {
         self.version.load() < JavaMinecraftVersion::V_26_4
     }
 
-    /// The layout of the encryption request and response. The current packets have no field for
-    /// the RSA verify token, so an RSA login uses 26.3's.
+    /// The layout of the encryption request and response. The server does an RSA login with the
+    /// client itself, in the client's own format: plugins that translate do not see it, since the
+    /// current packets have no field for the verify token.
     pub(super) fn encryption_layout(&self) -> JavaMinecraftVersion {
-        if self.uses_rsa_login() {
-            JavaMinecraftVersion::V_26_3
-        } else {
-            CURRENT_MC_VERSION
-        }
+        self.version.load()
+    }
+
+    /// Whether `packet` answers the RSA request, which plugins that translate were not shown.
+    fn answers_rsa_request(&self, packet: &RawPacket) -> bool {
+        self.verify_token.is_some()
+            && self.connection_state.load() == ConnectionState::Login
+            && packet.id
+                == pumpkin_protocol::java::server::login::SEncryptionResponse::to_id(CURRENT_MC_VERSION)
     }
 
     /// Encoded as `CURRENT_MC_VERSION`. `JavaConnectionPacketSentEvent` can rewrite it.
     pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) {
-        self.send_packet_now_as(packet, CURRENT_MC_VERSION).await;
+        let mut packet_buf = Vec::new();
+        if let Err(err) =
+            JavaClient::write_packet_for_version(packet, CURRENT_MC_VERSION, &mut packet_buf)
+        {
+            error!("Failed to write packet: {err:?}");
+            return;
+        }
+        let (payload, extras) = self.translate_outgoing(Bytes::from(packet_buf)).await;
+        self.write_now(payload, extras).await;
     }
 
-    /// [`Self::send_packet_now`] with the packet encoded as `layout`.
-    pub(super) async fn send_packet_now_as<P: ClientPacket>(
+    /// Sends a packet encoded as `layout`, without showing it to plugins.
+    pub(super) async fn send_untranslated<P: ClientPacket>(
         &mut self,
         packet: &P,
         layout: JavaMinecraftVersion,
@@ -278,24 +291,15 @@ impl PendingConnection {
             error!("Failed to write packet: {err:?}");
             return;
         }
-        let (payload, extras) = self.translate_outgoing(Bytes::from(packet_buf)).await;
-        self.write_now(payload, extras).await;
+        self.write_now(Some(packet_buf.into()), Vec::new()).await;
     }
 
     /// Tells the client which packets get compressed. Plugins that translate do not see it: they
     /// would hold it back for older clients, since the current version starts to compress later,
     /// and here the server does the framing for every version.
     pub(super) async fn send_compression_now(&mut self, threshold: i32) {
-        let mut packet_buf = Vec::new();
-        if let Err(err) = JavaClient::write_packet_for_version(
-            &CSetCompression::new(VarInt(threshold)),
-            CURRENT_MC_VERSION,
-            &mut packet_buf,
-        ) {
-            error!("Failed to write packet: {err:?}");
-            return;
-        }
-        self.write_now(Some(packet_buf.into()), Vec::new()).await;
+        self.send_untranslated(&CSetCompression::new(VarInt(threshold)), CURRENT_MC_VERSION)
+            .await;
     }
 
     async fn write_now(&mut self, payload: Option<Bytes>, extras: Vec<Bytes>) {
@@ -533,6 +537,9 @@ impl PendingConnection {
         server: &Arc<Server>,
         packet: &RawPacket,
     ) -> Result<Option<PacketHandlerResult>, ReadingError> {
+        if self.answers_rsa_request(packet) {
+            return self.handle_translated(server, packet).await;
+        }
         let Some(packet) = self.translate_incoming(packet).await else {
             return Ok(None);
         };

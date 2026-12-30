@@ -131,6 +131,42 @@ async fn clients_before_26_4_log_in_with_rsa() -> TestResult {
     Ok(())
 }
 
+/// The request and the answer have the layout of the client itself: no plugin translates them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_client_gets_the_request_in_its_own_layout() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = encrypting_server(&folder).await?;
+    for version in [JavaMinecraftVersion::V_1_19, JavaMinecraftVersion::V_1_8] {
+        let (mut connection, mut client) = login_connection(&server, version);
+        connection.send_encryption_request(&server, true).await;
+        let packet = receive(&mut client).await?;
+        let mut payload = &packet.payload[..];
+        let request = CEncryptionRequest::read(&mut payload, &version)?;
+        assert!(payload.is_empty(), "{version:?}");
+
+        let key = RsaPublicKey::from_public_key_der(request.public_key)?;
+        let encrypt = |data: &[u8]| key.encrypt(&mut rand::rng(), Pkcs1v15Encrypt, data);
+        let response = SEncryptionResponse::Rsa {
+            shared_secret: encrypt(&SECRET)?.into_boxed_slice(),
+            verify_token: encrypt(request.verify_token)?.into_boxed_slice(),
+        };
+        connection.gameprofile = Some(GameProfile {
+            id: Uuid::from_u128(1),
+            name: "Steve".into(),
+            properties: ArcSwap::new(Arc::new(vec![])),
+            profile_actions: None,
+        });
+        let response = serverbound(&response, version)?;
+        connection.handle_packet(&server, &response).await?;
+        assert!(!connection.is_closed(), "{version:?}");
+        assert!(connection.login_success_sent, "{version:?}");
+    }
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
 /// The client must not learn from the rejection how its data decrypted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rsa_rejections_look_the_same() -> TestResult {

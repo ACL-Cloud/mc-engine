@@ -108,11 +108,11 @@ impl PendingConnection {
         }
     }
 
-    async fn send_encryption_request(&mut self, server: &Server, online_mode: bool) {
+    pub(super) async fn send_encryption_request(&mut self, server: &Server, online_mode: bool) {
         if self.uses_rsa_login() {
             let verify_token: [u8; 4] = rand::random();
             self.verify_token = Some(verify_token);
-            self.send_packet_now_as(
+            self.send_untranslated(
                 &server.encryption_request(&verify_token, online_mode).await,
                 self.encryption_layout(),
             )
