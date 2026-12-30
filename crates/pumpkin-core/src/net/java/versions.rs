@@ -1,13 +1,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::version::JavaMinecraftVersion;
 
 /// Thread-safe registry for Java Minecraft client versions supported by plugins.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct JavaVersions {
     versions: RwLock<BTreeMap<String, BTreeSet<JavaMinecraftVersion>>>,
+    created: Instant,
+}
+
+/// How long after the start of the server a plugin may still announce its versions.
+const ANNOUNCE_WINDOW: Duration = Duration::from_secs(60);
+/// How long one client is held for that.
+const ANNOUNCE_WAIT: Duration = Duration::from_secs(5);
+
+impl Default for JavaVersions {
+    fn default() -> Self {
+        Self {
+            versions: RwLock::default(),
+            created: Instant::now(),
+        }
+    }
 }
 
 impl JavaVersions {
@@ -58,6 +74,20 @@ impl JavaVersions {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         guard.remove(plugin_name);
+    }
+
+    /// `admits_protocol`, for a client that logs in while the server is starting: the port opens
+    /// before the plugins announce the versions they translate, and the player who woke the server
+    /// is already there.
+    pub async fn admits_protocol_soon(&self, protocol: u32) -> bool {
+        let deadline = Instant::now() + ANNOUNCE_WAIT;
+        while !self.admits_protocol(protocol) {
+            if self.created.elapsed() > ANNOUNCE_WINDOW || Instant::now() > deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        true
     }
 
     /// Returns whether any plugin has explicitly registered this version.
@@ -111,6 +141,27 @@ mod tests {
         let registry = JavaVersions::new();
         assert!(registry.admits(CURRENT_MC_VERSION));
         assert!(registry.admits_protocol(CURRENT_MC_VERSION.protocol_version() as u32));
+    }
+
+    #[tokio::test]
+    async fn a_login_waits_for_a_plugin_that_announces_its_versions() {
+        let registry = std::sync::Arc::new(JavaVersions::new());
+        let old = JavaMinecraftVersion::V_1_8.protocol_version() as u32;
+        let announcing = registry.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            announcing.register("multiversion", vec![JavaMinecraftVersion::V_1_8]);
+        });
+        assert!(!registry.admits_protocol(old));
+        assert!(registry.admits_protocol_soon(old).await);
+
+        let started = Instant::now();
+        let long_running = JavaVersions {
+            created: started.checked_sub(ANNOUNCE_WINDOW * 2).unwrap(),
+            ..JavaVersions::new()
+        };
+        assert!(!long_running.admits_protocol_soon(old).await);
+        assert!(started.elapsed() < ANNOUNCE_WAIT, "refused at once");
     }
 
     #[test]

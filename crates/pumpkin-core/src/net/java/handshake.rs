@@ -32,11 +32,13 @@ impl PendingConnection {
         if self.connection_state.load() != ConnectionState::Status {
             let protocol = version;
             // A plugin translating this version (see `register_java_versions`) admits it.
-            if server
-                .plugin_manager
-                .java_versions
-                .admits_protocol(protocol)
-            {
+            let versions = &server.plugin_manager.java_versions;
+            let admitted = if server.plugin_manager.plugin_names().is_empty() {
+                versions.admits_protocol(protocol)
+            } else {
+                versions.admits_protocol_soon(protocol).await
+            };
+            if admitted {
                 return;
             }
             if protocol < LOWEST_SUPPORTED_MC_VERSION.protocol_version() as u32 {
