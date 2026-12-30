@@ -458,6 +458,26 @@ impl ChunkHandle {
         Ok(levels)
     }
 
+    /// Gets the biome of every 4x4x4 cell of the chunk, x fastest, then z, then y: the numbers
+    /// `get-biome-raw-id` gives.
+    pub fn get_biome_raw_ids(&self) -> HostResult<Vec<u8>> {
+        let chunk_data = self.loaded_data()?;
+        let section = &chunk_data.section;
+        let mut ids = Vec::with_capacity(section.count * 64);
+        for y in 0..section.count * 4 {
+            for z in 0..4 {
+                for x in 0..4 {
+                    ids.push(
+                        section
+                            .get_noise_biome(y / 4, x, y % 4, z)
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     /// Sets a namespaced custom data value on this chunk.
     pub fn set_custom_data(
         &self,

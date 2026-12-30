@@ -61,6 +61,11 @@ fn get_mob_effect(context: &CommandContext) -> Result<&'static StatusEffect, Com
         .ok_or_else(|| ERROR_NO_EFFECTS.create_without_context())
 }
 
+/// The success messages name the effect; only those for several effects count them.
+fn effect_name(effect: &StatusEffect) -> TextComponent {
+    TextComponent::translate_cross(effect.translation_key, effect.translation_key, [])
+}
+
 const fn compute_duration_in_ticks(seconds: Option<i32>, instantaneous: bool) -> i32 {
     match seconds {
         Some(seconds) if instantaneous || seconds == INFINITE_DURATION => seconds,
@@ -170,19 +175,19 @@ impl CommandExecutor for GiveExecutor {
         }
 
         let response = EffectResponse::non_zero(&results);
-        let effect_count = TextComponent::text(response.total.to_string());
+        let effect_name = effect_name(effect);
         let message = if let Some(target) = response.only_target {
             TextComponent::translate_cross(
                 translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_SINGLE,
                 translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_SINGLE,
-                [effect_count, target.as_ref().get_display_name()],
+                [effect_name, target.as_ref().get_display_name()],
             )
         } else {
             TextComponent::translate_cross(
                 translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_MULTIPLE,
                 translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_MULTIPLE,
                 [
-                    effect_count,
+                    effect_name,
                     TextComponent::text(response.target_count.to_string()),
                 ],
             )
@@ -271,19 +276,19 @@ impl CommandExecutor for ClearExecutor {
                 }
 
                 let response = EffectResponse::non_zero(&results);
-                let effect_count = TextComponent::text(response.total.to_string());
+                let effect_name = effect_name(effect);
                 let message = if let Some(target) = response.only_target {
                     TextComponent::translate_cross(
                         translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_SINGLE,
                         translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_SINGLE,
-                        [effect_count, target.as_ref().get_display_name()],
+                        [effect_name, target.as_ref().get_display_name()],
                     )
                 } else {
                     TextComponent::translate_cross(
                         translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_MULTIPLE,
                         translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_MULTIPLE,
                         [
-                            effect_count,
+                            effect_name,
                             TextComponent::text(response.target_count.to_string()),
                         ],
                     )
@@ -377,4 +382,17 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             .then(clear_node)
             .then(give_node),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StatusEffect, effect_name};
+
+    #[test]
+    fn a_success_names_the_effect() {
+        assert_eq!(
+            effect_name(&StatusEffect::INSTANT_HEALTH).get_text(),
+            "Instant Health"
+        );
+    }
 }

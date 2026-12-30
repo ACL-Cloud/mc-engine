@@ -280,7 +280,19 @@ pub fn install_concurrent_bridge<T: Send + 'static>(
 #[doc(hidden)]
 pub struct ConcurrentImportGuard {
     _alloc: AllocatorGuard,
-    _bridge: ConcurrentBridgeGuard,
+    bridge: ConcurrentBridgeGuard,
+}
+
+impl Drop for ConcurrentImportGuard {
+    fn drop(&mut self) {
+        // No export waits for this error on a thread of the plugin. Kept, it would make every later
+        // call of that thread answer nothing.
+        if self.bridge.prev.is_none()
+            && let Some(error) = crate::take_host_trap()
+        {
+            tracing::error!("A call of a native plugin from its own thread failed: {error:?}");
+        }
+    }
 }
 
 #[expect(
@@ -346,7 +358,7 @@ pub fn enter_concurrent_import<T: Send + 'static>(
     let bridge_guard = install_concurrent_bridge(bridge);
     ConcurrentImportGuard {
         _alloc: alloc,
-        _bridge: bridge_guard,
+        bridge: bridge_guard,
     }
 }
 
@@ -388,7 +400,7 @@ pub fn enter_concurrent_import_for_plugin<T: Send + 'static>(
     let bridge_guard = install_concurrent_bridge(bridge);
     ConcurrentImportGuard {
         _alloc: alloc,
-        _bridge: bridge_guard,
+        bridge: bridge_guard,
     }
 }
 
@@ -488,6 +500,24 @@ mod tests {
         _new_len: usize,
     ) -> *mut u8 {
         std::ptr::without_provenance_mut(align)
+    }
+
+    #[test]
+    fn a_failed_call_does_not_silence_the_thread_of_a_plugin() -> wasmtime::Result<()> {
+        let bridge = ConcurrentBridge::<u32>::new(dummy_realloc)?;
+        let fail = || {
+            let _call = enter_concurrent_import_for_plugin::<u32>(bridge.plugin_id(), "test");
+            crate::record_host_trap(wasmtime::Error::msg("no such chunk"));
+        };
+        fail();
+        assert!(!crate::has_host_trap());
+
+        // Inside an export the error is for its caller.
+        let export = install_concurrent_bridge(Arc::clone(&bridge));
+        fail();
+        assert!(crate::take_host_trap().is_some());
+        drop(export);
+        Ok(())
     }
 
     #[test]

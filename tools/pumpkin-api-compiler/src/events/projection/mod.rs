@@ -191,7 +191,7 @@ fn check_chunk(name: &str, ty: &Type) -> Result<(), String> {
         return Err("expected chunk type".into());
     };
     let valid = match (name, path.as_str(), args.as_slice()) {
-        ("ChunkLoad" | "ChunkSave", "std::sync::Arc", [Type::Named { path, args }])
+        ("ChunkSave", "std::sync::Arc", [Type::Named { path, args }])
             if path == "tokio::sync::RwLock" =>
         {
             matches!(args.as_slice(), [inner] if named(inner, "pumpkin_world::chunk::ChunkData"))

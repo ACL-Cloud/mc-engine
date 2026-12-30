@@ -1353,6 +1353,8 @@ impl GenerationSchedule {
                                 }
                                 holder.current_stage = stage;
 
+                                self.loaded_chunk_changes
+                                    .push(LoadedChunkChange::Generated(new_pos));
                                 let was_public = holder.public;
                                 self.apply_lighting_override(&chunk);
                                 let public_chunk = chunk.clone();

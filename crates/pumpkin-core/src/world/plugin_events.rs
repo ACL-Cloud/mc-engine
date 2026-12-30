@@ -1,9 +1,14 @@
 //! Plugin event helpers on `World`.
 
 use crate::plugin::api::events::{Cancellable, Payload};
+use crate::plugin::api::events::world::{
+    chunk_load::ChunkLoad, chunk_populate::ChunkPopulateEvent, chunk_unload::ChunkUnloadEvent,
+};
 use crate::world::World;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_world::level::LoadedChunkChange;
+use std::sync::Arc;
 
 impl World {
     /// Fires the event built by `event`, or returns `None` without building it when no plugin listens.
@@ -24,19 +29,21 @@ impl World {
             .is_some_and(|event| event.cancelled())
     }
 
-    pub fn populate_chunk(&self, chunk_pos: Vector2<i32>) {
-        let populate_event =
-            crate::plugin::api::events::world::chunk_populate::ChunkPopulateEvent::new(chunk_pos);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, populate_event);
-        }
-    }
-
-    pub fn unload_chunk(&self, chunk_pos: Vector2<i32>) {
-        let unload_event =
-            crate::plugin::api::events::world::chunk_unload::ChunkUnloadEvent::new(chunk_pos);
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, unload_event);
+    /// Tells plugins which chunks came and went, in order. A chunk made just now is announced
+    /// by `ChunkPopulateEvent` right before its `ChunkLoad`, which names the world.
+    pub fn tell_plugins_of_chunks(self: &Arc<Self>, changes: &[LoadedChunkChange]) {
+        for change in changes {
+            match *change {
+                LoadedChunkChange::Generated(pos) => {
+                    self.plugin_event(|| ChunkPopulateEvent::new(pos));
+                }
+                LoadedChunkChange::Loaded(pos) => {
+                    self.plugin_event(|| ChunkLoad::new(self.clone(), pos));
+                }
+                LoadedChunkChange::Unloaded(pos) => {
+                    self.plugin_event(|| ChunkUnloadEvent::new(pos));
+                }
+            }
         }
     }
 

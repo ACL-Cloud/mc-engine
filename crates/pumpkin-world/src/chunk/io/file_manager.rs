@@ -620,6 +620,16 @@ where
             self.entry(region, path)
         };
 
+        // A chunk the file knows already needs no wait for a save under way, which can last
+        // seconds on a slow disk. Saves never remove one; only `delete_chunk` does.
+        if entry.state().is_some_and(|state| {
+            state
+                .try_read()
+                .is_ok_and(|state| state.file.has_chunk(index))
+        }) {
+            return true;
+        }
+
         let _save = entry.save_lock.lock().await;
         if entry
             .pending

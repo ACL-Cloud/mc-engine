@@ -289,7 +289,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
             }
             Conversion::ChunkX => {
                 let (position, chunk) = match event.case.as_str() {
-                    "chunk-load" | "chunk-save" => (
+                    "chunk-save" => (
                         quote!(
                             self.chunk
                                 .try_read()

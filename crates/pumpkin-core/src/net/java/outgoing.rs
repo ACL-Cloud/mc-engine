@@ -501,6 +501,10 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
     // Assembling an unobserved bundle cannot reenter the writer.
     let active = (!matches!(packet.group, PacketGroup::Bundle { observed: false }))
         .then(|| ActiveTransform::new(&ctx.in_transform));
+    // Plugins are shown the count the client will get.
+    if let Some(end @ ChunkBatchPacket::End(..)) = &packet.chunk_batch {
+        end.prepare(&mut packet.data);
+    }
     let original = packet.data.clone();
     let transformed = transform(std::mem::take(&mut packet.data));
     tokio::pin!(transformed);
@@ -1468,7 +1472,8 @@ mod tests {
             let expected = if keep_start {
                 vec![1, 1, 1, 5, 1, 2, 1, 6, 1, 3, 1, 4]
             } else {
-                vec![1, 5, 1, 4]
+                // What plugins add stays: it is not part of the batch.
+                vec![1, 5, 1, 6, 1, 4]
             };
             assert_eq!(*writes.lock().unwrap(), expected);
             assert_eq!(chunk_rx.await, Ok(keep_start));

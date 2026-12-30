@@ -1012,9 +1012,10 @@ impl World {
 
         // An active position can unload and reload between drains. Deduplicate only
         // within this pass so the replacement chunk gets its own migration.
-        for change in self.level.loaded_chunk_changes() {
+        let chunk_changes: Vec<_> = self.level.loaded_chunk_changes().collect();
+        for change in &chunk_changes {
             if let pumpkin_world::level::LoadedChunkChange::Loaded(pos) = change {
-                newly_active.push(pos);
+                newly_active.push(*pos);
             }
         }
         for pos in newly_active {
@@ -1070,6 +1071,7 @@ impl World {
         // A newly loaded neighbor can unblock a pending fluid tick even outside
         // simulation distance. No tracker or chunk guard may span fluid callbacks.
         self.finish_generated_blocks(&loaded_for_poi);
+        self.tell_plugins_of_chunks(&chunk_changes);
         for pos in forced_chunks {
             if !self.level.is_chunk_loaded(&pos)
                 || self
